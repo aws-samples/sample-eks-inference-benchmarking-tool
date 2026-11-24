@@ -1,0 +1,101 @@
+#
+# Stages the published nvidia/Qwen3.8-Flash-Next-NVFP4 checkpoint (~126 GiB) from Hugging Face into S3, once.
+# The expected shard count is read from model.safetensors.index.json, so the Job fails on a partial download
+# without hard-coding a number. Fails on a size mismatch too.
+#
+# SUBSTITUTE: WEIGHTS_BUCKET, AWS_REGION, and the ServiceAccount.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen38-flash-next-nvfp4-hf-to-s3
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 86400
+  template:
+    metadata:
+      labels:
+        app: qwen38-flash-next-nvfp4-hf-to-s3
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: qwen3-8-flash-next-bench
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: stager
+          image: public.ecr.aws/docker/library/python:3.12-slim
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          command: ["bash", "-c"]
+          env:
+            - name: MODEL_REPO
+              value: nvidia/Qwen3.8-Flash-Next-NVFP4
+            - name: WEIGHTS_BUCKET
+              value: qwen3-8-flash-next-model-weights-012345678901-us-east-1
+            - name: PREFIX
+              value: qwen3.8-flash-next-nvfp4
+            - name: MODEL_DIR
+              value: /models/qwen3.8-flash-next-nvfp4
+            - name: HF_HOME
+              value: /models/.hf-cache
+            # Xet is required: a large NVFP4 shard exceeds the regular download method's size limit,
+            # so hf_xet must handle it. Do not set HF_HUB_DISABLE_XET.
+            - name: HF_XET_HIGH_PERFORMANCE
+              value: "1"
+            - name: MIN_TOTAL_GIB
+              value: "120"
+            - name: AWS_REGION
+              value: us-east-1
+            # The repo is not gated; the token only avoids anonymous rate limits.
+            - name: HUGGING_FACE_HUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          args:
+            - |
+              set -euo pipefail
+              pip install --no-cache-dir -q "huggingface_hub==1.28.0" hf_xet awscli
+              df -h /models | tail -1
+              echo "=== downloading $MODEL_REPO $(date -u) ==="
+              hf download "$MODEL_REPO" --local-dir "$MODEL_DIR"
+              echo "=== verifying the local stage before upload $(date -u) ==="
+              expected=$(python3 -c "import json;print(len(set(json.load(open('$MODEL_DIR/model.safetensors.index.json'))['weight_map'].values())))")
+              local_count=$(find "$MODEL_DIR" -name '*.safetensors' | wc -l)
+              partials=$(find "$MODEL_DIR" -name '*.incomplete' | wc -l)
+              total_gib=$(du -s --block-size=1G "$MODEL_DIR" | cut -f1)
+              echo "local shards: $local_count/$expected, partial files: $partials, total: ${total_gib} GiB"
+              test "$local_count" -eq "$expected" || { echo "FATAL: shard count does not match the index" >&2; exit 1; }
+              test "$partials" -eq 0 || { echo "FATAL: $partials partial files remain" >&2; exit 1; }
+              test "$total_gib" -ge "$MIN_TOTAL_GIB" || { echo "FATAL: expected >= ${MIN_TOTAL_GIB} GiB, got ${total_gib} GiB" >&2; exit 1; }
+              echo "=== uploading to s3://$WEIGHTS_BUCKET/$PREFIX/ $(date -u) ==="
+              aws configure set default.s3.max_concurrent_requests 64
+              aws s3 sync "$MODEL_DIR" "s3://$WEIGHTS_BUCKET/$PREFIX/" --region "$AWS_REGION" --only-show-errors --exclude ".hf-cache/*"
+              echo "=== verifying S3 against local $(date -u) ==="
+              s3_count=$(aws s3 ls "s3://$WEIGHTS_BUCKET/$PREFIX/" --region "$AWS_REGION" | awk '{print $NF}' | grep -c '\.safetensors$')
+              echo "shards in S3: $s3_count"
+              test "$local_count" -eq "$s3_count" || { echo "FATAL: shard count mismatch after upload" >&2; exit 1; }
+              echo "=== staged $(date -u) ==="
+          volumeMounts:
+            - name: models
+              mountPath: /models
+          resources:
+            requests:
+              cpu: "16"
+              memory: 64Gi
+              ephemeral-storage: 250Gi
+            limits:
+              cpu: "32"
+              memory: 128Gi
+              ephemeral-storage: 300Gi
+      volumes:
+        - name: models
+          emptyDir:
+            sizeLimit: 300Gi

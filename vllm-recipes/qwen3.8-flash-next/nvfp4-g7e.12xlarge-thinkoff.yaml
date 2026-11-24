@@ -1,0 +1,132 @@
+# Qwen3.8-Flash-Next NVFP4 with thinking off, served on one g7e.12xlarge.
+# Uses 2x RTX PRO 6000 GPUs, tensor parallel 2, a 16-bit KV cache, and 16k context.
+# Source checkpoint: nvidia/Qwen3.8-Flash-Next-NVFP4 (~126 GiB).
+# SUBSTITUTE: WEIGHTS_BUCKET and AWS_REGION in the init container.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen38-flash-next-vllm-g7e-12xl-nvfp4-thinkoff
+  labels: { app: qwen38-flash-next-vllm-g7e-12xl-nvfp4-thinkoff }
+spec:
+  progressDeadlineSeconds: 7200
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: qwen38-flash-next-vllm-g7e-12xl-nvfp4-thinkoff }
+  template:
+    metadata:
+      labels: { app: qwen38-flash-next-vllm-g7e-12xl-nvfp4-thinkoff }
+    spec:
+      serviceAccountName: qwen3-8-flash-next-bench
+      nodeSelector:
+        node.kubernetes.io/instance-type: g7e.12xlarge
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: fetch-weights
+          image: public.ecr.aws/aws-cli/aws-cli:latest
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              aws configure set default.s3.max_concurrent_requests 64
+              aws configure set default.s3.multipart_chunksize 64MB
+              D=/models/qwen3.8-flash-next-nvfp4
+              echo "weights sync start $(date -u)"; df -h /models | tail -1
+              aws s3 sync "s3://${WEIGHTS_BUCKET}/${WEIGHTS_PREFIX}/" "$D/" --region "${AWS_REGION}" --only-show-errors
+              SZ=$(du -s --block-size=1G "$D" | cut -f1)
+              SHARDS=$(find "$D" -name '*.safetensors' | wc -l)
+              EXPECTED=$(grep -o '"[^"]*\.safetensors"' "$D/model.safetensors.index.json" | sort -u | wc -l)
+              echo "weights staged ${SZ} GiB, ${SHARDS}/${EXPECTED} shards  $(date -u)"
+              test -f "$D/config.json" || { echo "FATAL: no config.json" >&2; exit 1; }
+              test "$SHARDS" -eq "$EXPECTED" || { echo "FATAL: shard count does not match the index" >&2; exit 1; }
+              test "$SZ" -ge 120 || { echo "FATAL: expected ~126 GiB, got ${SZ} GiB" >&2; exit 1; }
+          env:
+            - name: WEIGHTS_BUCKET
+              value: qwen3-8-flash-next-model-weights-012345678901-us-east-1
+            - name: WEIGHTS_PREFIX
+              value: "qwen3.8-flash-next-nvfp4"
+            - name: AWS_REGION
+              value: "us-east-1"
+          volumeMounts:
+            - { name: models, mountPath: /models }
+          resources:
+            requests: { cpu: "12", memory: 32Gi }
+            limits: { cpu: "24", memory: 64Gi }
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.34.0
+          command:
+            - bash
+            - -c
+            - |
+              set -euo pipefail
+              echo "=== provenance ==="
+              python3 -c "import vllm; print('vllm', vllm.__version__)"
+              nvidia-smi --query-gpu=index,name,memory.total,compute_cap --format=csv
+              nvidia-smi topo -m || true
+              echo "=== starting vLLM with thinking off: $(date -u) ==="
+              exec vllm serve /models/qwen3.8-flash-next-nvfp4 \
+                --served-model-name qwen3.8-flash-next \
+                --tensor-parallel-size 2 \
+                --quantization modelopt \
+                --gpu-memory-utilization 0.92 \
+                --max-model-len 16384 \
+                --max-num-seqs 128 \
+                --max-cudagraph-capture-size 128 \
+                --max-num-batched-tokens 16384 \
+                --reasoning-parser qwen3 \
+                --default-chat-template-kwargs '{"enable_thinking": false}' \
+                --trust-remote-code \
+                --no-enable-prefix-caching \
+                --enable-chunked-prefill \
+                --port 8000
+          ports:
+            - containerPort: 8000
+          env:
+            - name: BENCH_CONFIG
+              value: "g7e-12xl-nvfp4-thinkoff"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: VLLM_LOGGING_LEVEL
+              value: "INFO"
+          resources:
+            limits:
+              nvidia.com/gpu: "2"
+              memory: 400Gi
+            requests:
+              cpu: "24"
+              memory: 128Gi
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 15
+            failureThreshold: 240
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 30
+            failureThreshold: 6
+          volumeMounts:
+            - { name: models, mountPath: /models }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          emptyDir: { sizeLimit: 200Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 32Gi }
+      terminationGracePeriodSeconds: 120
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen38-flash-next-vllm-g7e-12xl-nvfp4-thinkoff
+spec:
+  selector: { app: qwen38-flash-next-vllm-g7e-12xl-nvfp4-thinkoff }
+  ports:
+    - { protocol: TCP, port: 8000, targetPort: 8000 }
