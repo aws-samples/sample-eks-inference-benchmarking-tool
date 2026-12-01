@@ -58,12 +58,21 @@ kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" logs \
   deployment/qwen36-vllm-g7-2xl-nvfp4-fit-probe \
   --container vllm \
   | grep -iE 'marlin.*moe|moe.*marlin'
-# Confirm TRT-LLM attention is enabled inside FlashInfer.
-echo "==> Confirming TRT-LLM attention"
+# Confirm FlashInfer selected XQA decode on SM120.
+echo "==> Confirming FlashInfer XQA decode on SM120"
 kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" logs \
   deployment/qwen36-vllm-g7-2xl-nvfp4-fit-probe \
   --container vllm \
-  | grep -iE 'trt.?llm.*attention|use_trtllm_attention.*true'
+  | grep -E 'FlashInfer resolved query dtypes:.*decode_backend=xqa.*arch=sm120'
+# Run one local chat completion through prefill and decode.
+echo "==> Checking SM120 prefill and decode"
+kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \
+  deployment/qwen36-vllm-g7-2xl-nvfp4-fit-probe \
+  --container vllm \
+  -- curl -fsS localhost:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.6-35b-a3b","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1}' \
+  | grep -E '"model"[[:space:]]*:[[:space:]]*"qwen3\.6-35b-a3b"'
 # Validate the serving manifest.
 echo "==> Validating the Qwen3.6-35B-A3B fit-probe serving manifest"
 eks-bench validate-manifests \

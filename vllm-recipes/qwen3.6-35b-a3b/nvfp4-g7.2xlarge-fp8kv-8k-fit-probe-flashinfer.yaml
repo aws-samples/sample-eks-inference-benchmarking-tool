@@ -1,5 +1,6 @@
 # Qwen3.6-35B-A3B NVFP4 fit probe on one g7.2xlarge GPU with FP8 KV cache,
-# 8k context, text-only serving, thinking disabled, and FlashInfer TRT-LLM attention.
+# 8k context, text-only serving, thinking disabled, and FlashInfer with XQA decode
+# on SM120. The deploy check requires a successful local prefill-and-decode request.
 # SUBSTITUTE: WEIGHTS_BUCKET and AWS_REGION in the init container.
 apiVersion: apps/v1
 kind: Deployment
@@ -148,6 +149,7 @@ kind: Service
 metadata:
   name: qwen36-vllm-g7-2xl-nvfp4-fit-probe
 spec:
+  type: ClusterIP
   selector: { app: qwen36-vllm-g7-2xl-nvfp4-fit-probe }
   ports:
     - { protocol: TCP, port: 8000, targetPort: 8000 }
