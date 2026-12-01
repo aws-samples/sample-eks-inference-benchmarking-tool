@@ -84,10 +84,6 @@ The recipe assigns one complete model to each 32 GiB GPU and admits eight active
 
 3. Dry-run the exact in-cluster benchmark.
    ```bash
-   POD=$(kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" get pods \
-       -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
-       --field-selector=status.phase=Running \
-       -o jsonpath='{.items[0].metadata.name}')
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
        --service qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
@@ -96,7 +92,8 @@ The recipe assigns one complete model to each 32 GiB GPU and admits eight active
        --config nvfp4-fp8kv-8k-dp8-textonly-flashinfer-mtp4 --quant nvfp4 \
        --model-id qwen3.6-35b-a3b \
        --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
-       --pod "$POD" \
+       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+           -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 -o jsonpath='{.items[0].metadata.name}')" \
        --out-dir docs/results \
        --reps 1 \
        --dry-run
@@ -104,10 +101,6 @@ The recipe assigns one complete model to each 32 GiB GPU and admits eight active
 
 4. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
    ```bash
-   POD=$(kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" get pods \
-       -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
-       --field-selector=status.phase=Running \
-       -o jsonpath='{.items[0].metadata.name}')
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
        --service qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
@@ -116,7 +109,8 @@ The recipe assigns one complete model to each 32 GiB GPU and admits eight active
        --config nvfp4-fp8kv-8k-dp8-textonly-flashinfer-mtp4 --quant nvfp4 \
        --model-id qwen3.6-35b-a3b \
        --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
-       --pod "$POD" \
+       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+           -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 -o jsonpath='{.items[0].metadata.name}')" \
        --out-dir docs/results \
        --reps 1
    ```
