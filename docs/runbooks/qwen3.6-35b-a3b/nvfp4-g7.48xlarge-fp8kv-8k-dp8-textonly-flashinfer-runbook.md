@@ -83,12 +83,41 @@ The recipe assigns one complete model to each 32 GiB GPU and admits eight active
 
 3. Dry-run the exact in-cluster benchmark.
    ```bash
-   ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-benchmark.sh education_unit_deep_dive2500_2500 --dry-run
+   POD=$(kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" get pods \
+       -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer \
+       --field-selector=status.phase=Running \
+       -o jsonpath='{.items[0].metadata.name}')
+   eks-bench measure \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer \
+       --protocol corpus --profile education_unit_deep_dive2500_2500 \
+       --instance g7.48xlarge --model-tag qwen3.6-35b-a3b \
+       --config nvfp4-fp8kv-8k-dp8-textonly-flashinfer --quant nvfp4 \
+       --model-id qwen3.6-35b-a3b \
+       --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
+       --pod "$POD" \
+       --out-dir docs/results \
+       --reps 1 \
+       --dry-run
    ```
 
 4. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
    ```bash
-   ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-benchmark.sh education_unit_deep_dive2500_2500
+   POD=$(kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" get pods \
+       -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer \
+       --field-selector=status.phase=Running \
+       -o jsonpath='{.items[0].metadata.name}')
+   eks-bench measure \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer \
+       --protocol corpus --profile education_unit_deep_dive2500_2500 \
+       --instance g7.48xlarge --model-tag qwen3.6-35b-a3b \
+       --config nvfp4-fp8kv-8k-dp8-textonly-flashinfer --quant nvfp4 \
+       --model-id qwen3.6-35b-a3b \
+       --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
+       --pod "$POD" \
+       --out-dir docs/results \
+       --reps 1
    ```
 
 ## Latency test
@@ -121,6 +150,5 @@ kubectl --context "$EKS_CLUSTER_NAME" delete \
 - Profile B, `education_unit_deep_dive2500_2500`, is the primary production chained unit expansion with a 2,500-token input target and 2,500-token output cap.
 - Profile C, `education_year_plan1000_4000`, is the optional one-shot yearly-plan stress workload with a 1,000-token input target and 4,000-token output cap.
 - The open-loop Profile B test uses static 500 ms TTFT, 50 ms TPOT, and `1,2,3,4,5,6,8,16` QPS targets, and reports end-to-end latency.
-- The helpers pass one explicit serving pod internally for DP8 provenance; select Profile A, B, or C by changing the benchmark helper's profile argument.
 - Prove traffic balance from per-pod request and token counters at peak load; a Kubernetes Service balances TCP connections rather than request cost.
 - Tear down the deployment and Karpenter resources immediately after measurement.
