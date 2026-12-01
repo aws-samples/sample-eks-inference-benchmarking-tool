@@ -117,10 +117,10 @@ spec:
           resources:
             limits:
               nvidia.com/gpu: "1"
-              memory: 60Gi
+              memory: 28Gi
             requests:
               cpu: "4"
-              memory: 32Gi
+              memory: 16Gi
           startupProbe:
             httpGet: { path: /health, port: 8000 }
             periodSeconds: 15
