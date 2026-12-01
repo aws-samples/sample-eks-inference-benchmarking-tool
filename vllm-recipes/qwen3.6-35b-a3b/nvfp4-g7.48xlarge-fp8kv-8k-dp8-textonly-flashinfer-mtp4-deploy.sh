@@ -28,6 +28,12 @@ kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \
   --container vllm \
   -- curl -fsS -w '\n' localhost:8000/v1/models \
   | grep 'qwen3.6-35b-a3b'
+# Confirm model storage is on the node's NVMe array instead of its EBS root volume.
+echo "==> Confirming /models is on NVMe RAID0"
+kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \
+  deployment/qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
+  --container vllm \
+  -- sh -c 'model_source=$(df -P /models | awk '\''NR==2 {print $1}'\''); root_source=$(df -P / | awk '\''NR==2 {print $1}'\''); available_gib=$(df -Pk /models | awk '\''NR==2 {print int($4/1048576)}'\''); echo "/models=$model_source root=$root_source free=${available_gib}GiB"; test "$model_source" != "$root_source"; test "$available_gib" -ge 100'
 # Record the live KV-cache allocation.
 echo "==> Reading the KV-cache configuration"
 kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \

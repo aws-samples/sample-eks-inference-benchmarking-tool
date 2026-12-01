@@ -71,21 +71,7 @@ The recipe assigns one complete model to each 32 GiB GPU and admits eight active
    ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-mtp4-deploy.sh
    ```
 
-2. Confirm `/models` is on the NVMe RAID0 array, not the EBS root volume.
-   ```bash
-   POD=$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
-       -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
-       -o jsonpath='{.items[0].metadata.name}')
-   kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" exec "$POD" -c vllm -- df -h /models
-   ```
-
-3. Confirm the KV cache is FP8 and record the KV pool size.
-   ```bash
-   kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" exec "$POD" -c vllm -- \
-       sh -c "curl -fsS localhost:8000/metrics | grep 'vllm:cache_config_info'"
-   ```
-
-4. Generate the accuracy gate (.JSON) that the benchmark checks against.
+2. Generate the accuracy gate (.JSON) that the benchmark checks against.
    ```bash
    eks-bench capture-reference \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -96,68 +82,51 @@ The recipe assigns one complete model to each 32 GiB GPU and admits eight active
        --out-dir docs/results
    ```
 
-5. Dry-run the exact in-cluster benchmark.
+3. Dry-run the exact in-cluster benchmark.
    ```bash
-   for PROFILE in education_outline500_1500 education_unit_deep_dive2500_2500 education_year_plan1000_4000; do
-     eks-bench measure \
-         --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
-         --service qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
-         --protocol corpus --profile "$PROFILE" \
-         --instance g7.48xlarge --model-tag qwen3.6-35b-a3b \
-         --config nvfp4-fp8kv-8k-dp8-textonly-flashinfer-mtp4 --quant nvfp4 \
-         --model-id qwen3.6-35b-a3b \
-         --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
-         --pod "$POD" --out-dir docs/results --reps 1 --dry-run
-   done
+   eks-bench measure \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
+       --protocol corpus --profile education_unit_deep_dive2500_2500 \
+       --instance g7.48xlarge --model-tag qwen3.6-35b-a3b \
+       --config nvfp4-fp8kv-8k-dp8-textonly-flashinfer-mtp4 --quant nvfp4 \
+       --model-id qwen3.6-35b-a3b \
+       --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
+       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+           -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 -o jsonpath='{.items[0].metadata.name}')" \
+       --out-dir docs/results \
+       --reps 1 \
+       --dry-run
    ```
 
-6. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
+4. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
    ```bash
-   mkdir -p /tmp/qwen36-mtp4-before /tmp/qwen36-mtp4-after
-   rm -f /tmp/qwen36-mtp4-before/*.prom /tmp/qwen36-mtp4-after/*.prom
-   for POD_NAME in $(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
-       -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 -o name); do
-     kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" exec "$POD_NAME" -c vllm -- \
-         sh -c "curl -fsS localhost:8000/metrics | grep 'vllm:spec_decode_'" \
-         > "/tmp/qwen36-mtp4-before/${POD_NAME#pod/}.prom"
-   done
-   for PROFILE in education_outline500_1500 education_unit_deep_dive2500_2500 education_year_plan1000_4000; do
-     eks-bench measure \
-         --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
-         --service qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
-         --protocol corpus --profile "$PROFILE" \
-         --instance g7.48xlarge --model-tag qwen3.6-35b-a3b \
-         --config nvfp4-fp8kv-8k-dp8-textonly-flashinfer-mtp4 --quant nvfp4 \
-         --model-id qwen3.6-35b-a3b \
-         --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
-         --pod "$POD" --out-dir docs/results --reps 1
-   done
-   for POD_NAME in $(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
-       -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 -o name); do
-     kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" exec "$POD_NAME" -c vllm -- \
-         sh -c "curl -fsS localhost:8000/metrics | grep 'vllm:spec_decode_'" \
-         > "/tmp/qwen36-mtp4-after/${POD_NAME#pod/}.prom"
-   done
-   python3 scripts/spec-decode-delta.py \
-       /tmp/qwen36-mtp4-before /tmp/qwen36-mtp4-after
+   ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-mtp4-spec-decode-delta.sh before
+   eks-bench measure \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 \
+       --protocol corpus --profile education_unit_deep_dive2500_2500 \
+       --instance g7.48xlarge --model-tag qwen3.6-35b-a3b \
+       --config nvfp4-fp8kv-8k-dp8-textonly-flashinfer-mtp4 --quant nvfp4 \
+       --model-id qwen3.6-35b-a3b \
+       --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
+       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+           -l app=qwen36-vllm-g7-nvfp4-fp8kv-8k-dp8-flashinfer-mtp4 -o jsonpath='{.items[0].metadata.name}')" \
+       --out-dir docs/results \
+       --reps 1
+   ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-mtp4-spec-decode-delta.sh after
    ```
 
 ## Latency test
 
 1. (Optional) Dry-run the open-loop latency test.
    ```bash
-   for PROFILE in education_outline500_1500 education_unit_deep_dive2500_2500 education_year_plan1000_4000; do
-     ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-mtp4-server-qps.sh \
-         "$PROFILE" "$POD" --dry-run
-   done
+   ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-mtp4-server-qps.sh --dry-run
    ```
 
 2. (Optional) Run the open-loop latency test.
    ```bash
-   for PROFILE in education_outline500_1500 education_unit_deep_dive2500_2500 education_year_plan1000_4000; do
-     ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-mtp4-server-qps.sh \
-         "$PROFILE" "$POD"
-   done
+   ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-flashinfer-mtp4-server-qps.sh
    ```
 
 ## Tear down
@@ -171,11 +140,14 @@ kubectl --context "$EKS_CLUSTER_NAME" delete \
 
 ## Settings
 
-- The deploy script checks the pinned image for FlashInfer, XQA decode on SM120, a successful local prefill-and-decode request, and active MTP metrics before measurement.
+- The deploy script records the live KV-cache allocation and checks FlashInfer, XQA decode on SM120, a successful local prefill-and-decode request, and active MTP metrics before measurement.
 - Keep `--attention-backend flashinfer` and `--attention-config '{"use_trtllm_attention":true}'`; the runtime must report `decode_backend=xqa` and `arch=sm120`.
 - Use this text-only, thinking-disabled configuration only after confirming production sends no image or video input and does not require thinking.
-- Profiles A and B represent the chained production flow; Profile C is a separately reported one-shot stress workload.
-- The open-loop harness gates TTFT and TPOT and reports end-to-end latency.
-- Calculate accepted and drafted token deltas from every matching pair under `/tmp/qwen36-mtp4-before` and `/tmp/qwen36-mtp4-after`; never report cumulative counters directly.
+- Profile A, `education_outline500_1500`, is the production yearly-outline call with a 500-token input target and 1,500-token output cap.
+- Profile B, `education_unit_deep_dive2500_2500`, is the primary production chained unit expansion with a 2,500-token input target and 2,500-token output cap.
+- Profile C, `education_year_plan1000_4000`, is the optional one-shot yearly-plan stress workload with a 1,000-token input target and 4,000-token output cap.
+- The open-loop Profile B test uses static 500 ms TTFT, 50 ms TPOT, and `1,2,3,4,5,6,8,16` QPS targets, and reports end-to-end latency.
+- The benchmark and open-loop helper record one explicit serving pod for DP8 provenance.
+- The MTP4 delta helper snapshots every replica before and after the measured run, rejects missing or reset counters, and reports accepted and drafted token deltas plus acceptance.
 - Prove traffic balance from per-pod request and token counters at peak load; a Kubernetes Service balances TCP connections rather than request cost.
 - Tear down the deployment and Karpenter resources immediately after measurement.
