@@ -466,6 +466,10 @@ CLIENT_CPU_SUSPECT = 0.85
 
 # Max run-to-run spread (fraction of median) before a cell is distrusted.
 MAX_SPREAD = 0.10
+# Busiest-to-least-busy pod output-token ratio above which a level is reported IMBALANCED.
+POD_SPREAD_LIMIT = 1.25
+# Fewest requests per expected-active pod for a level to get a balance verdict at all.
+POD_MIN_REQUESTS = 8
 
 
 # ---------------------------------------------------------------------------- #

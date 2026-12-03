@@ -156,6 +156,10 @@ COMMAND_TREE: dict[str, Leaf] = {
         "selftest-openloop", "verify-openloop",
         "Regression checks for the LoadGen harness, against a local mock",
     ),
+    "selftest-balance": Leaf(
+        "selftest-balance", "verify-balance",
+        "Regression checks for per-pod accounting, fully local",
+    ),
     "selftest-accuracy-gate": Leaf(
         "selftest-accuracy-gate", "verify-accuracy-gate",
         "Regression checks for the correctness gate, fully local",
