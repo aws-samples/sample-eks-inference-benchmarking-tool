@@ -12,10 +12,12 @@ import aiohttp
 
 import config
 import client
+import pod_balance
 from stats import percentile
 from workload import describe_workload, prompt_stream
 
 TITLE = "vLLM Benchmark (throughput, non-streaming)"
+ROUTING = "service"
 
 
 # ---------------------------------------------------------------------------- #
@@ -160,6 +162,7 @@ def summarize_level(results: list, elapsed: float, concurrency: int, peak: int) 
         "total_time": elapsed,
         "throughput_rps": len(latencies) / elapsed,
         "tokens_per_sec": output_tokens / elapsed if elapsed > 0 else 0,
+        "output_tokens": output_tokens,
         "output_tokens_per_request": round(output_tokens / len(latencies), 1),
         "avg_latency": sum(latencies) / len(latencies),
         "p50_latency": percentile(latencies, 0.50),
@@ -171,14 +174,122 @@ def summarize_level(results: list, elapsed: float, concurrency: int, peak: int) 
     }
 
 
-async def run_level(num_requests: int, concurrency: int) -> dict:
-    """Run warmup then the measured window at one concurrency level."""
+async def measured_row(session, prompts, num_requests: int, concurrency: int) -> dict:
+    """Run the measured window and reduce it to the level's summary row."""
+    results, elapsed, peak = await measure_window(session, prompts, num_requests, concurrency)
+    return summarize_level(results, elapsed, concurrency, peak)
+
+
+class Window:
+    """A level's measured window, started on first use so it runs exactly once.
+
+    Awaiting row() again returns the same row, or re-raises the window's own exception, so the
+    accounting around the window can fail without losing the row or measuring the level twice.
+    """
+
+    def __init__(self, measure) -> None:
+        self._measure = measure
+        self._task: asyncio.Task | None = None
+
+    async def row(self) -> dict:
+        """Start the window if it has not started, and return its summary row."""
+        if self._task is None:
+            self._task = asyncio.ensure_future(self._measure)
+        return await self._task
+
+
+async def run_level(num_requests: int, concurrency: int, pods: list[pod_balance.Pod],
+                    unreachable: set[str]) -> tuple[dict, list[dict]]:
+    """Run warmup then the measured window at one concurrency level.
+
+    Returns the summary row and the level's balance rows, which are empty when no pods are
+    given: then nothing is read and no second session is opened.
+    """
     prompts = prompt_stream()
     async with open_session(concurrency) as session:
         await drain_warmup(session, prompts, concurrency, config.THROUGHPUT_WARMUP_REQUESTS)
-        results, elapsed, peak = await measure_window(session, prompts, num_requests,
-                                                     concurrency)
-    return summarize_level(results, elapsed, concurrency, peak)
+        window = Window(measured_row(session, prompts, num_requests, concurrency))
+        balance = [await account_level(pods, unreachable, window)] if pods else []
+        return await window.row(), balance
+
+
+# ---------------------------------------------------------------------------- #
+#                              PER-POD ACCOUNTING                              #
+# ---------------------------------------------------------------------------- #
+
+async def timed(awaitable):
+    """Await one step and return (its result, the wall-clock seconds it took)."""
+    started = time.perf_counter()
+    result = await awaitable
+    return result, time.perf_counter() - started
+
+
+def failed_balance(row: dict, pods: list[pod_balance.Pod], reason: str) -> dict:
+    """A balance row that reports only why the level's accounting failed."""
+    return {
+        "concurrency": row["concurrency"],
+        "routing": ROUTING,
+        "pods": len(pods),
+        "expected_active": min(row["concurrency"], len(pods)),
+        "active": 0,
+        "request_spread": None,
+        "token_spread": None,
+        "read_s": 0.0,
+        "window_s": row.get("total_time", 0.0),
+        "verdict": "INVALID",
+        "reason": reason,
+        "per_pod": [],
+    }
+
+
+async def skipped_balance(pods: list[pod_balance.Pod], unreachable: set[str],
+                          window: Window) -> dict:
+    """Run the window with no reads, because a pod was already unreachable before the level."""
+    row = await window.row()
+    return pod_balance.balance_row(row, ROUTING, pods, {}, {}, unreachable, 0.0)
+
+
+async def settled_after(reads, pods: list[pod_balance.Pod], before: pod_balance.Snapshot,
+                        row: dict, unreachable: set[str]) -> pod_balance.Snapshot:
+    """The settled snapshot after the window, or none when the first snapshot lost a pod."""
+    if unreachable:
+        return {}
+    return await pod_balance.settled_snapshot(reads, pods, before, row.get("successful", 0),
+                                              unreachable)
+
+
+async def read_balance(pods: list[pod_balance.Pod], unreachable: set[str],
+                       window: Window) -> dict:
+    """Snapshot every pod, run the window, then take the settled snapshot.
+
+    The reads use their own session, so they never hold one of the level's measured
+    connections. force_close stops a read reusing a connection the pod closed while it sat
+    idle through the window.
+    """
+    connector = aiohttp.TCPConnector(force_close=True)
+    async with aiohttp.ClientSession(connector=connector) as reads:
+        before, first_s = await timed(pod_balance.snapshot(reads, pods, unreachable))
+        row = await window.row()
+        after, settle_s = await timed(settled_after(reads, pods, before, row, unreachable))
+    return pod_balance.balance_row(row, ROUTING, pods, before, after, unreachable,
+                                   first_s + settle_s)
+
+
+async def account_level(pods: list[pod_balance.Pod], unreachable: set[str],
+                        window: Window) -> dict:
+    """Run the window between two reads of every pod's counters, and return the balance row.
+
+    `unreachable` lasts for the whole sweep: once a pod's read fails, no later level reads any
+    pod. Any exception in the accounting makes the level INVALID with
+    reason=accounting_error:<type>, and the window still runs exactly once.
+    """
+    try:
+        if unreachable:
+            return await skipped_balance(pods, unreachable, window)
+        return await read_balance(pods, unreachable, window)
+    except Exception as exc:
+        row = await window.row()
+        return failed_balance(row, pods, f"accounting_error:{type(exc).__name__}")
 
 
 # ---------------------------------------------------------------------------- #
@@ -306,7 +417,8 @@ def print_fill_lines(rows: list[dict]) -> None:
 
     A separate line type rather than a summary-table column: the runner's table regexes are
     matched against published result files, and adding a column would silently stop parsing
-    every one of them.
+    every one of them. TOKEN_SHAPE, REQUEST_SUCCESS, POD_LEVEL and POD_BALANCE are separate
+    line types for the same reason.
     """
     for row in rows:
         if "error" in row:
@@ -357,9 +469,24 @@ def print_summary_table(rows: list[dict]) -> None:
 #                                 ENTRY POINT                                  #
 # ---------------------------------------------------------------------------- #
 
-async def run_sweep(num_requests: int, levels: list[int]) -> list[dict]:
-    """Run every concurrency level in turn and report the aggregate."""
-    client.print_header(TITLE, {
+def print_pod_lines(balance: list[dict]) -> None:
+    """Emit each accounted level's POD_LEVEL lines, then its POD_BALANCE line."""
+    for row in balance:
+        for line in pod_balance.pod_level_lines(row):
+            print(line)
+        print(pod_balance.pod_balance_line(row))
+
+
+def accounting_rows(pods: list[pod_balance.Pod]) -> dict[str, str]:
+    """Header rows naming the routing and the pods read, or none when accounting is off."""
+    if not pods:
+        return {}
+    return {"Routing": ROUTING, "Pod accounting": f"on ({len(pods)} endpoints)"}
+
+
+def header_rows(num_requests: int, pods: list[pod_balance.Pod]) -> dict[str, object]:
+    """The provenance rows that open the run's output."""
+    return {
         "Endpoint": config.VLLM_API_URL,
         "Model": config.MODEL_ID,
         "Instance": config.INSTANCE_TYPE,
@@ -377,7 +504,16 @@ async def run_sweep(num_requests: int, levels: list[int]) -> list[dict]:
                        else "OFF - levels above the request count cannot fill"),
         # A tokens/sec number is uninterpretable without the prompt regime that produced it.
         "Prompts": describe_workload(),
-    })
+    } | accounting_rows(pods)
+
+
+async def run_sweep(num_requests: int, levels: list[int]) -> list[dict]:
+    """Run every concurrency level in turn and report the aggregate.
+
+    One unreachable set lasts for the whole sweep, so a pod whose read fails is never read again.
+    """
+    pods = pod_balance.parse_endpoints(config.POD_ENDPOINTS)
+    client.print_header(TITLE, header_rows(num_requests, pods))
 
     # Levels that cannot fill are knowable before any request, so say so rather than let it be inferred.
     unfillable = [c for c in levels if unfillable_level(requests_for_level(num_requests, c), c)]
@@ -388,12 +524,15 @@ async def run_sweep(num_requests: int, levels: list[int]) -> list[dict]:
               "THROUGHPUT_FILL_LEVELS=1.")
 
     rows = []
+    balance: list[dict] = []
+    unreachable: set[str] = set()
     for concurrency in levels:
         count = requests_for_level(num_requests, concurrency)
         note = f" ({count} requests, {count // concurrency} whole waves)" if count != num_requests \
             else ""
         print(f"\nRunning at concurrency={concurrency}{note}...")
-        row = await run_level(count, concurrency)
+        row, level_balance = await run_level(count, concurrency, pods, unreachable)
+        balance += level_balance
         row["instance_type"] = config.INSTANCE_TYPE
         row["quantization"] = config.QUANTIZATION
         print_level(row)
@@ -411,8 +550,10 @@ async def run_sweep(num_requests: int, levels: list[int]) -> list[dict]:
     client.print_token_shape(rows, config.THROUGHPUT_MAX_TOKENS, with_output_per_request=True)
     print_fill_lines(rows)
     print_success_lines(rows)
+    print_pod_lines(balance)
     print_fill_warning(rows, num_requests)
     print_success_warning(rows)
+    pod_balance.print_balance_warning(balance)
     return rows
 
 

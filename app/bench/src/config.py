@@ -155,6 +155,9 @@ TRANSPORT_ABORT_SHARE = env_float("TRANSPORT_ABORT_SHARE", 0.10)
 # Guarantees a level reaches its labelled depth, so a row cannot claim a concurrency never applied.
 THROUGHPUT_FILL_LEVELS = env_flag("THROUGHPUT_FILL_LEVELS", True)
 
+# Pods whose vLLM counters are read around each level, as name=ip:port,...; empty reads none.
+POD_ENDPOINTS = env_str("POD_ENDPOINTS", "")
+
 
 # ---------------------------------------------------------------------------- #
 #                        LATENCY HARNESS (CLOSED LOOP)                         #

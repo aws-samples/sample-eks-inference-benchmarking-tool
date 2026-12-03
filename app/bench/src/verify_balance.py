@@ -5,9 +5,30 @@ counters around a level and reports the spread. These checks cover the parts tha
 endpoint validation, because the list travels through an unquoted bash expansion in the Job; the
 counter sums, which must ignore aborted requests and the _created series; the verdict thresholds;
 skipping a pod after its first failed read; and the line formats, which must never match a suite
-row regex. Static checks only, with no network."""
+row regex. The wire checks run the throughput harness against 8 local mocks behind a seeded proxy
+that, like a Service, picks one mock per connection: the imbalance must show, and a pod left out of
+the list or on a dead port must make the accounting INVALID. They talk only to local mocks."""
 import asyncio
+import os
+import socket
+import subprocess
 import sys
+import time
+import urllib.request
+from pathlib import Path
+
+# Laptop-sized and deterministic, so a level's split depends only on the proxy's seed.
+CHECK_ENV = {
+    "PROMPT_PROFILE": "coding_completion",
+    "MODEL_ID": "mock-model",
+    "INSTANCE_TYPE": "verify-local",
+    "QUANTIZATION": "none",
+    "MIN_DURATION_S": "0",
+}
+# Each mock admits 4 requests at a time for 0.2 s, so a pod holding more connections queues.
+MOCK_ENV = {"MOCK_MAX_SEQS": "4", "MOCK_REQUEST_S": "0.2"}
+MOCK_COUNT = 8
+PROXY_SEED = 0
 
 # Fixed inputs for the counter checks, with two engines and an aborted request.
 METRICS_FIXTURE = "\n".join([
@@ -208,9 +229,152 @@ def static_checks() -> None:
     format_checks()
 
 
+def free_port() -> int:
+    """Ask the OS for an unused port, so a check never collides with a dev server."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def start_mock(port: int, **env: str) -> subprocess.Popen:
+    """Launch mock_server.py as a child and wait until /v1/models answers through it."""
+    proc = subprocess.Popen(
+        [sys.executable, str(Path(__file__).parent / "mock_server.py")],
+        env={**os.environ, "MOCK_PORT": str(port), "MOCK_MODEL_ID": "mock-model", **env},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=1):
+                return proc
+        except OSError:
+            if proc.poll() is not None:
+                raise RuntimeError("mock server exited during startup")
+            time.sleep(0.2)
+    proc.kill()
+    raise RuntimeError("mock server did not become ready within 15s")
+
+
+def stop(procs: list[subprocess.Popen]) -> None:
+    """Kill every child mock and reap it."""
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+
+
+def run_throughput(port: int, endpoints: str, sweep: str, num_requests: int) -> tuple[int, str]:
+    """Run main.py throughput against one port with POD_ENDPOINTS set: (exit code, stdout)."""
+    env = {**os.environ, **CHECK_ENV,
+           "VLLM_API_URL": f"http://127.0.0.1:{port}/v1",
+           "POD_ENDPOINTS": endpoints,
+           "CONCURRENCY_SWEEP": sweep,
+           "NUM_REQUESTS": str(num_requests)}
+    done = subprocess.run(
+        [sys.executable, str(Path(__file__).parent / "main.py"), "throughput"],
+        env=env, capture_output=True, text=True, timeout=600)
+    return done.returncode, done.stdout
+
+
+def through_proxy(ports: list[int], endpoints: str) -> tuple[int, str]:
+    """Run one level of 32 through a fresh proxy seeded with PROXY_SEED, so every run splits alike."""
+    proxy_port = free_port()
+    proxy = start_mock(proxy_port, MOCK_PROXY_BACKENDS=",".join(f"127.0.0.1:{p}" for p in ports),
+                       MOCK_PROXY_SEED=str(PROXY_SEED))
+    try:
+        return run_throughput(proxy_port, endpoints, "32", 64)
+    finally:
+        stop([proxy])
+
+
+def kv_lines(stdout: str, kind: str) -> list[dict[str, str]]:
+    """Every `kind key=value ...` line of a harness run, split into dicts."""
+    import suite
+    return [suite.split_kv(line) for line in stdout.splitlines() if line.startswith(kind + " ")]
+
+
+def tail_ratio(stdout: str) -> float:
+    """The summary table's p99/p50 for the run's only level, or 0 when no row parsed."""
+    import suite
+    rows = [suite.ROW_THROUGHPUT.match(line) for line in stdout.splitlines()]
+    rows = [row for row in rows if row]
+    if len(rows) != 1:
+        return 0.0
+    p50, p99 = float(rows[0].group(4)), float(rows[0].group(5))
+    return p99 / p50 if p50 else 0.0
+
+
+def endpoint_list(ports: list[int], leave_out: str = "") -> str:
+    """The POD_ENDPOINTS value naming each mock as mock-<i>, without the one named leave_out."""
+    return ",".join(f"mock-{i}=127.0.0.1:{port}" for i, port in enumerate(ports)
+                    if f"mock-{i}" != leave_out)
+
+
+def imbalance_checks(ports: list[int]) -> str:
+    """Service-style routing through the proxy splits the level unevenly; return the busiest pod."""
+    code, out = through_proxy(ports, endpoint_list(ports))
+    balance = kv_lines(out, "POD_BALANCE")
+    levels = kv_lines(out, "POD_LEVEL")
+    success = kv_lines(out, "REQUEST_SUCCESS")
+    split = {pod["pod"]: int(pod["requests"]) for pod in levels}
+    ratio = tail_ratio(out)
+    print(f"        (for the record: requests per pod {split}, p99/p50={ratio:.2f}, "
+          f"POD_BALANCE {balance[0] if balance else 'missing'})")
+    check("the harness exits 0 with accounting on", code == 0, f"exit {code}")
+    check("Service-style routing reproduces the imbalance: verdict=IMBALANCED",
+          [b.get("verdict") for b in balance] == ["IMBALANCED"], str(balance))
+    check("the level's p99/p50 is at least 1.5, like the DP8 file", ratio >= 1.5,
+          f"p99/p50={ratio:.2f}")
+    ok = int(success[0]["ok"]) if len(success) == 1 else -1
+    check("the summed POD_LEVEL requests equal the REQUEST_SUCCESS ok count",
+          len(split) == MOCK_COUNT and sum(split.values()) == ok,
+          f"pods={len(split)} sum={sum(split.values())} ok={ok}")
+    return max(split, key=split.get) if split else "mock-0"
+
+
+def short_list_checks(ports: list[int], busiest: str) -> None:
+    """A list that leaves out a pod with traffic undercounts, which must read INVALID."""
+    code, out = through_proxy(ports, endpoint_list(ports, leave_out=busiest))
+    balance = kv_lines(out, "POD_BALANCE")
+    check(f"POD_ENDPOINTS naming 7 of the 8 mocks (without {busiest}) is INVALID counters_short",
+          code == 0 and len(balance) == 1 and balance[0].get("verdict") == "INVALID"
+          and balance[0].get("reason", "").startswith("counters_short:"),
+          f"exit {code} {balance}")
+
+
+def dead_port_checks(port: int) -> None:
+    """A pod on a dead port is INVALID at every level, and no level after the first reads at all."""
+    endpoints = f"live=127.0.0.1:{port},dead=127.0.0.1:{free_port()}"
+    code, out = run_throughput(port, endpoints, "2,4,8", 16)
+    balance = kv_lines(out, "POD_BALANCE")
+    check("a dead-port pod is INVALID with reason=pod_unreachable:dead at all 3 levels",
+          code == 0 and len(balance) == 3
+          and all(b.get("verdict") == "INVALID" and b.get("reason") == "pod_unreachable:dead"
+                  for b in balance), f"exit {code} {balance}")
+    later = [b.get("read_s") for b in balance[1:]]
+    check("every level after the first has read_s=0",
+          len(later) == 2 and all(float(read_s or "nan") == 0 for read_s in later), str(later))
+
+
+def wire_checks() -> None:
+    """Drive the real throughput harness against local mocks."""
+    print("wire checks (8 mocks behind a seeded per-connection proxy):")
+    mocks: list[subprocess.Popen] = []
+    try:
+        ports = []
+        for _ in range(MOCK_COUNT):
+            ports.append(free_port())
+            mocks.append(start_mock(ports[-1], **MOCK_ENV))
+        busiest = imbalance_checks(ports)
+        short_list_checks(ports, busiest)
+        dead_port_checks(ports[0])
+    finally:
+        stop(mocks)
+
+
 def main() -> int:
     """Run all checks; exit nonzero if any FAILED."""
     static_checks()
+    wire_checks()
     print(f"\n{_passed} passed, {_failed} failed")
     return 1 if _failed else 0
 
