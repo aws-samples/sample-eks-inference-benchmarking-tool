@@ -68,7 +68,7 @@ kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" logs \
   deployment/qwen36-vllm-g7-2xl-batch-b12x-probe \
   --container vllm \
   | grep -E 'FlashInfer resolved query dtypes:.*decode_backend=xqa.*arch=sm120'
-# Confirm the runtime selected the native FP4 B12X NvFp4 MoE backend.
+# Confirm the runtime selected the B12X NvFp4 MoE backend.
 echo "==> Confirming the B12X NvFp4 MoE backend"
 kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" logs \
   deployment/qwen36-vllm-g7-2xl-batch-b12x-probe \

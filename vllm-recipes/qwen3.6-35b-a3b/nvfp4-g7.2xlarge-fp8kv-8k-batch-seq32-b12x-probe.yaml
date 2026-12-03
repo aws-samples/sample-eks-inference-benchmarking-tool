@@ -1,6 +1,6 @@
 # Qwen3.6-35B-A3B NVFP4 batch-offline probe on one g7.2xlarge GPU with vLLM 0.34:
 # FP8 KV cache, 8k context, 32 sequences, text-only, thinking disabled, tool calling,
-# FlashInfer with XQA decode on SM120, and the native FP4 B12X MoE backend.
+# FlashInfer with XQA decode on SM120, and the B12X MoE backend.
 # SUBSTITUTE: WEIGHTS_BUCKET and AWS_REGION in the init container.
 apiVersion: apps/v1
 kind: Deployment
