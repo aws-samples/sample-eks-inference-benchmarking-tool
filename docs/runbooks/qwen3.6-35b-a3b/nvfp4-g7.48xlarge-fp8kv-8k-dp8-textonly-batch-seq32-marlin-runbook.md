@@ -36,7 +36,7 @@ The recipe assigns one complete model to each 32 GiB GPU and admits 32 active se
    export AWS_REGION=<your-cluster-region>
    export EKS_CLUSTER_NAME=<your-cluster-name>
    export HUGGING_FACE_HUB_TOKEN=<your-hf-token>
-   export NAMESPACE=<your-namespace>
+   export NAMESPACE=vb-qwen36-nvfp4-g7-48xl-batch-marlin
    export INSTANCE_TYPE=g7.48xlarge
    ```
 
