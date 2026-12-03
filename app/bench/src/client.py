@@ -60,11 +60,13 @@ def request_success_line(level: int, ok: int, total: int,
 #                               REQUEST BUILDING                               #
 # ---------------------------------------------------------------------------- #
 
-def build_request(prompt: str, max_tokens: int, stream: bool = False) -> tuple[str, dict]:
+def build_request(prompt: str, max_tokens: int, stream: bool = False,
+                  base: str | None = None) -> tuple[str, dict]:
     """Return (url, JSON body) for one request, routed by config.BENCH_ENDPOINT.
 
     Both routes report usage.completion_tokens and usage.prompt_tokens, so downstream token
-    accounting is identical whichever one is in use.
+    accounting is identical whichever one is in use. `base` replaces config.VLLM_API_URL as the
+    API root, so a request can go straight to one pod instead of through the Service.
     """
     body = {
         "model": config.MODEL_ID,
@@ -75,7 +77,7 @@ def build_request(prompt: str, max_tokens: int, stream: bool = False) -> tuple[s
         # include_usage asks vLLM for exact counts, which beats counting content chunks client-side.
         body["stream"] = True
         body["stream_options"] = {"include_usage": True}
-    base = config.VLLM_API_URL.rstrip("/")
+    base = (config.VLLM_API_URL if base is None else base).rstrip("/")
     if config.BENCH_ENDPOINT == "completions":
         return f"{base}/completions", {"prompt": prompt, **body}
     return f"{base}/chat/completions", {"messages": [{"role": "user", "content": prompt}], **body}

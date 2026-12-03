@@ -6,7 +6,10 @@ per-token SSE parser can. Use latency.py for token-level timing and arrival_rate
 behaviour at a given arrival rate, since the three answer different questions and their numbers are
 not interchangeable."""
 import asyncio
+import contextlib
+import sys
 import time
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -17,21 +20,24 @@ from stats import percentile
 from workload import describe_workload, prompt_stream
 
 TITLE = "vLLM Benchmark (throughput, non-streaming)"
-ROUTING = "service"
+ROUTINGS = ("service", "pods")
+
+# One worker's connection and API root; a None root means config.VLLM_API_URL.
+Route = tuple[aiohttp.ClientSession, str | None]
 
 
 # ---------------------------------------------------------------------------- #
 #                                 REQUEST PATH                                 #
 # ---------------------------------------------------------------------------- #
 
-async def request_once(session, prompt: str):
-    """Send one non-streaming request.
+async def request_once(session, prompt: str, base: str | None = None):
+    """Send one non-streaming request, to `base` when given, otherwise to config.VLLM_API_URL.
 
     Returns (latency_seconds, parsed_body, failure_kind). On success failure_kind is None; on
     failure the first two are None and the kind distinguishes a broken connection from a
     server rejection, because only the latter is a property of the server under test.
     """
-    url, payload = client.build_request(prompt, config.THROUGHPUT_MAX_TOKENS)
+    url, payload = client.build_request(prompt, config.THROUGHPUT_MAX_TOKENS, base=base)
     start = time.perf_counter()
     try:
         async with session.post(url, json=payload) as response:
@@ -55,24 +61,65 @@ def open_session(concurrency: int) -> aiohttp.ClientSession:
     )
 
 
+def pod_workers(pod_count: int, concurrency: int) -> list[int]:
+    """How many of `concurrency` round-robin workers land on each of `pod_count` pods."""
+    return [len(range(index, concurrency, pod_count)) for index in range(pod_count)]
+
+
+def open_pod_sessions(pods: list[pod_balance.Pod], concurrency: int) -> list[aiohttp.ClientSession]:
+    """One session per pod, capped at the number of workers pinned to that pod.
+
+    A pod with no worker, at a level below the pod count, gets a one-connection session that
+    nothing uses, because aiohttp reads a limit of 0 as no limit.
+    """
+    return [open_session(max(workers, 1)) for workers in pod_workers(len(pods), concurrency)]
+
+
+def pod_base(pod: pod_balance.Pod) -> str:
+    """The pod's API root: its own address with config.VLLM_API_URL's path, such as /v1."""
+    return pod.base_url + urlsplit(config.VLLM_API_URL).path.rstrip("/")
+
+
+def worker_routes(concurrency: int, sessions: list[aiohttp.ClientSession],
+                  pods: list[pod_balance.Pod]) -> list[Route]:
+    """Each worker's route: worker i goes to pod i mod N, or every worker to the Service.
+
+    `pods` is empty under Service routing, and then `sessions` holds the level's one session.
+    """
+    if not pods:
+        return [(sessions[0], None)] * concurrency
+    return [(sessions[i % len(pods)], pod_base(pods[i % len(pods)])) for i in range(concurrency)]
+
+
+def routed_pods(pods: list[pod_balance.Pod]) -> list[pod_balance.Pod]:
+    """The pods workers are pinned to: all of them under pod routing, none under the Service."""
+    return pods if config.THROUGHPUT_ROUTING == "pods" else []
+
+
+def open_level_sessions(routed: list[pod_balance.Pod],
+                        concurrency: int) -> list[aiohttp.ClientSession]:
+    """The level's sessions: one per routed pod, or one for the Service when none are routed."""
+    return open_pod_sessions(routed, concurrency) if routed else [open_session(concurrency)]
+
+
 # ---------------------------------------------------------------------------- #
 #                                 MEASUREMENT                                  #
 # ---------------------------------------------------------------------------- #
 
-async def drain_warmup(session, prompts, concurrency: int, count: int) -> None:
+async def drain_warmup(routes: list[Route], prompts, concurrency: int, count: int) -> None:
     """Issue and discard `count` requests so ramp-up cost stays out of the measurement."""
     if count <= 0:
         return
     print(f"  warmup: {count} requests (discarded)")
     issued = {"n": 0}
 
-    async def warm_worker():
+    async def warm_worker(session, base):
         """Issue warmup requests one at a time until the shared counter is exhausted."""
         while issued["n"] < count:
             issued["n"] += 1
-            await request_once(session, next(prompts))
+            await request_once(session, next(prompts), base)
 
-    await asyncio.gather(*[warm_worker() for _ in range(min(concurrency, count))])
+    await asyncio.gather(*[warm_worker(*routes[i]) for i in range(min(concurrency, count))])
 
 
 def requests_for_level(num_requests: int, concurrency: int) -> int:
@@ -104,7 +151,7 @@ def unfillable_level(num_requests: int, concurrency: int) -> bool:
     return config.THROUGHPUT_MIN_DURATION_S <= 0 and num_requests < concurrency
 
 
-async def measure_window(session, prompts, num_requests: int, concurrency: int):
+async def measure_window(routes: list[Route], prompts, num_requests: int, concurrency: int):
     """Keep `concurrency` requests in flight until both the request and duration floors are met.
 
     Firing all requests at once and letting the connection pool throttle them reports the
@@ -117,7 +164,7 @@ async def measure_window(session, prompts, num_requests: int, concurrency: int):
     started = time.perf_counter()
     deadline = started + config.THROUGHPUT_MIN_DURATION_S
 
-    async def worker():
+    async def worker(session, base):
         """Hold one request in flight at a time until both floors are satisfied."""
         # Stopping on both floors means a fast server does more requests than report a three-second sample.
         while not (issued["n"] >= num_requests and time.perf_counter() >= deadline):
@@ -125,11 +172,11 @@ async def measure_window(session, prompts, num_requests: int, concurrency: int):
             inflight["now"] += 1
             inflight["peak"] = max(inflight["peak"], inflight["now"])
             try:
-                results.append(await request_once(session, next(prompts)))
+                results.append(await request_once(session, next(prompts), base))
             finally:
                 inflight["now"] -= 1
 
-    await asyncio.gather(*[worker() for _ in range(concurrency)])
+    await asyncio.gather(*[worker(*routes[i]) for i in range(concurrency)])
     return results, time.perf_counter() - started, inflight["peak"]
 
 
@@ -174,9 +221,9 @@ def summarize_level(results: list, elapsed: float, concurrency: int, peak: int) 
     }
 
 
-async def measured_row(session, prompts, num_requests: int, concurrency: int) -> dict:
+async def measured_row(routes: list[Route], prompts, num_requests: int, concurrency: int) -> dict:
     """Run the measured window and reduce it to the level's summary row."""
-    results, elapsed, peak = await measure_window(session, prompts, num_requests, concurrency)
+    results, elapsed, peak = await measure_window(routes, prompts, num_requests, concurrency)
     return summarize_level(results, elapsed, concurrency, peak)
 
 
@@ -203,12 +250,17 @@ async def run_level(num_requests: int, concurrency: int, pods: list[pod_balance.
     """Run warmup then the measured window at one concurrency level.
 
     Returns the summary row and the level's balance rows, which are empty when no pods are
-    given: then nothing is read and no second session is opened.
+    given: then nothing is read and no second session is opened. config.THROUGHPUT_ROUTING
+    picks the routes: one session through the Service, or one session per pod.
     """
     prompts = prompt_stream()
-    async with open_session(concurrency) as session:
-        await drain_warmup(session, prompts, concurrency, config.THROUGHPUT_WARMUP_REQUESTS)
-        window = Window(measured_row(session, prompts, num_requests, concurrency))
+    routed = routed_pods(pods)
+    async with contextlib.AsyncExitStack() as stack:
+        sessions = [await stack.enter_async_context(session)
+                    for session in open_level_sessions(routed, concurrency)]
+        routes = worker_routes(concurrency, sessions, routed)
+        await drain_warmup(routes, prompts, concurrency, config.THROUGHPUT_WARMUP_REQUESTS)
+        window = Window(measured_row(routes, prompts, num_requests, concurrency))
         balance = [await account_level(pods, unreachable, window)] if pods else []
         return await window.row(), balance
 
@@ -228,7 +280,7 @@ def failed_balance(row: dict, pods: list[pod_balance.Pod], reason: str) -> dict:
     """A balance row that reports only why the level's accounting failed."""
     return {
         "concurrency": row["concurrency"],
-        "routing": ROUTING,
+        "routing": config.THROUGHPUT_ROUTING,
         "pods": len(pods),
         "expected_active": min(row["concurrency"], len(pods)),
         "active": 0,
@@ -246,7 +298,7 @@ async def skipped_balance(pods: list[pod_balance.Pod], unreachable: set[str],
                           window: Window) -> dict:
     """Run the window with no reads, because a pod was already unreachable before the level."""
     row = await window.row()
-    return pod_balance.balance_row(row, ROUTING, pods, {}, {}, unreachable, 0.0)
+    return pod_balance.balance_row(row, config.THROUGHPUT_ROUTING, pods, {}, {}, unreachable, 0.0)
 
 
 async def settled_after(reads, pods: list[pod_balance.Pod], before: pod_balance.Snapshot,
@@ -271,7 +323,7 @@ async def read_balance(pods: list[pod_balance.Pod], unreachable: set[str],
         before, first_s = await timed(pod_balance.snapshot(reads, pods, unreachable))
         row = await window.row()
         after, settle_s = await timed(settled_after(reads, pods, before, row, unreachable))
-    return pod_balance.balance_row(row, ROUTING, pods, before, after, unreachable,
+    return pod_balance.balance_row(row, config.THROUGHPUT_ROUTING, pods, before, after, unreachable,
                                    first_s + settle_s)
 
 
@@ -481,7 +533,7 @@ def accounting_rows(pods: list[pod_balance.Pod]) -> dict[str, str]:
     """Header rows naming the routing and the pods read, or none when accounting is off."""
     if not pods:
         return {}
-    return {"Routing": ROUTING, "Pod accounting": f"on ({len(pods)} endpoints)"}
+    return {"Routing": config.THROUGHPUT_ROUTING, "Pod accounting": f"on ({len(pods)} endpoints)"}
 
 
 def header_rows(num_requests: int, pods: list[pod_balance.Pod]) -> dict[str, object]:
@@ -557,8 +609,22 @@ async def run_sweep(num_requests: int, levels: list[int]) -> list[dict]:
     return rows
 
 
+def routing_problem() -> str:
+    """Why config.THROUGHPUT_ROUTING cannot run, or "" when it can."""
+    if config.THROUGHPUT_ROUTING not in ROUTINGS:
+        return (f"THROUGHPUT_ROUTING={config.THROUGHPUT_ROUTING!r} is not one of "
+                f"{', '.join(ROUTINGS)}.")
+    if config.THROUGHPUT_ROUTING == "pods" and not config.POD_ENDPOINTS:
+        return ("THROUGHPUT_ROUTING=pods needs POD_ENDPOINTS, the name=ip:port list of pods "
+                "the workers are pinned to.")
+    return ""
+
+
 def main() -> None:
     """Run the full sweep, or a single level when CONCURRENCY is set."""
+    problem = routing_problem()
+    if problem:
+        sys.exit(problem)
     levels = [config.CONCURRENCY] if config.CONCURRENCY else config.THROUGHPUT_CONCURRENCY_SWEEP
     asyncio.run(run_sweep(config.THROUGHPUT_NUM_REQUESTS, levels))
 

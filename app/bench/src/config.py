@@ -158,6 +158,9 @@ THROUGHPUT_FILL_LEVELS = env_flag("THROUGHPUT_FILL_LEVELS", True)
 # Pods whose vLLM counters are read around each level, as name=ip:port,...; empty reads none.
 POD_ENDPOINTS = env_str("POD_ENDPOINTS", "")
 
+# "service" sends every request through VLLM_API_URL; "pods" pins worker i to POD_ENDPOINTS entry i mod N.
+THROUGHPUT_ROUTING = env_str("THROUGHPUT_ROUTING", "service")
+
 
 # ---------------------------------------------------------------------------- #
 #                        LATENCY HARNESS (CLOSED LOOP)                         #

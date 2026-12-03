@@ -6,8 +6,9 @@ endpoint validation, because the list travels through an unquoted bash expansion
 counter sums, which must ignore aborted requests and the _created series; the verdict thresholds;
 skipping a pod after its first failed read; and the line formats, which must never match a suite
 row regex. The wire checks run the throughput harness against 8 local mocks behind a seeded proxy
-that, like a Service, picks one mock per connection: the imbalance must show, and a pod left out of
-the list or on a dead port must make the accounting INVALID. They talk only to local mocks."""
+that, like a Service, picks one mock per connection: the imbalance must show, pod routing must
+remove it at the same in-flight depth, and a pod left out of the list or on a dead port must make
+the accounting INVALID. They talk only to local mocks."""
 import asyncio
 import os
 import socket
@@ -262,11 +263,13 @@ def stop(procs: list[subprocess.Popen]) -> None:
         proc.wait()
 
 
-def run_throughput(port: int, endpoints: str, sweep: str, num_requests: int) -> tuple[int, str]:
+def run_throughput(port: int, endpoints: str, sweep: str, num_requests: int,
+                   routing: str = "service") -> tuple[int, str]:
     """Run main.py throughput against one port with POD_ENDPOINTS set: (exit code, stdout)."""
     env = {**os.environ, **CHECK_ENV,
            "VLLM_API_URL": f"http://127.0.0.1:{port}/v1",
            "POD_ENDPOINTS": endpoints,
+           "THROUGHPUT_ROUTING": routing,
            "CONCURRENCY_SWEEP": sweep,
            "NUM_REQUESTS": str(num_requests)}
     done = subprocess.run(
@@ -275,13 +278,16 @@ def run_throughput(port: int, endpoints: str, sweep: str, num_requests: int) -> 
     return done.returncode, done.stdout
 
 
-def through_proxy(ports: list[int], endpoints: str) -> tuple[int, str]:
-    """Run one level of 32 through a fresh proxy seeded with PROXY_SEED, so every run splits alike."""
+def through_proxy(ports: list[int], endpoints: str, routing: str = "service") -> tuple[int, str]:
+    """Run one level of 32 through a fresh proxy seeded with PROXY_SEED, so every run splits alike.
+
+    Under pod routing the proxy stays the configured endpoint, but the workers bypass it.
+    """
     proxy_port = free_port()
     proxy = start_mock(proxy_port, MOCK_PROXY_BACKENDS=",".join(f"127.0.0.1:{p}" for p in ports),
                        MOCK_PROXY_SEED=str(PROXY_SEED))
     try:
-        return run_throughput(proxy_port, endpoints, "32", 64)
+        return run_throughput(proxy_port, endpoints, "32", 64, routing)
     finally:
         stop([proxy])
 
@@ -341,6 +347,26 @@ def short_list_checks(ports: list[int], busiest: str) -> None:
           f"exit {code} {balance}")
 
 
+def fix_checks(ports: list[int]) -> None:
+    """Pod routing pins 4 workers to each mock, which removes the imbalance at the same depth."""
+    code, out = through_proxy(ports, endpoint_list(ports), routing="pods")
+    balance = kv_lines(out, "POD_BALANCE")
+    fill = kv_lines(out, "CONCURRENCY_FILL")
+    ratio = tail_ratio(out)
+    level = balance[0] if len(balance) == 1 else {}
+    token_spread = float(level.get("token_spread", "nan").replace("-", "nan"))
+    print(f"        (for the record: p99/p50={ratio:.2f}, "
+          f"POD_BALANCE {level or 'missing'})")
+    check("pod routing exits 0", code == 0, f"exit {code}")
+    check("pod routing removes the imbalance: verdict=ok with active=8",
+          level.get("verdict") == "ok" and level.get("active") == str(MOCK_COUNT), str(balance))
+    check("pod routing's token spread is at most 1.05", token_spread <= 1.05,
+          f"token_spread={level.get('token_spread')}")
+    check("pod routing's p99/p50 is at most 1.2", 0 < ratio <= 1.2, f"p99/p50={ratio:.2f}")
+    check("pod routing still peaks at 32 in flight: CONCURRENCY_FILL peak=32",
+          [f.get("peak") for f in fill] == ["32"], str(fill))
+
+
 def dead_port_checks(port: int) -> None:
     """A pod on a dead port is INVALID at every level, and no level after the first reads at all."""
     endpoints = f"live=127.0.0.1:{port},dead=127.0.0.1:{free_port()}"
@@ -365,6 +391,7 @@ def wire_checks() -> None:
             ports.append(free_port())
             mocks.append(start_mock(ports[-1], **MOCK_ENV))
         busiest = imbalance_checks(ports)
+        fix_checks(ports)
         short_list_checks(ports, busiest)
         dead_port_checks(ports[0])
     finally:
