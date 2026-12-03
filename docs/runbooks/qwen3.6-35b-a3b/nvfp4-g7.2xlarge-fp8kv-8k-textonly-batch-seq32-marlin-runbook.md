@@ -117,6 +117,20 @@ The recipe assigns one complete model to the instance's single 32 GiB GPU and ad
        --reps 1
    ```
 
+## Latency test
+
+Open-loop (Poisson arrivals) capacity: the request rate the server sustains within the SLA (TTFT p99 and TPOT p99 gates). Not comparable to the closed-loop `corpus` sweep in the throughput test. Requires the server from the throughput test to be running. Profile B asks for up to 2,500 output tokens per request, so the shipped arrival rates can exceed what one GPU completes and each such level runs until its query floor completes; read the achieved request-rate curve, not just the pass/fail line.
+
+1. (Optional) Dry-run the open-loop latency test.
+   ```bash
+   ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.2xlarge-fp8kv-8k-textonly-batch-seq32-marlin-server-qps.sh --dry-run
+   ```
+
+2. (Optional) Run the open-loop latency test.
+   ```bash
+   ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.2xlarge-fp8kv-8k-textonly-batch-seq32-marlin-server-qps.sh
+   ```
+
 ## Tear down
 
 ```bash
@@ -128,7 +142,7 @@ kubectl --context "$EKS_CLUSTER_NAME" delete \
 
 ## Settings
 
-- The objective is batch-offline throughput: maximize saturated output tokens per second per dollar. Latency is not a target, so the benchmark passes `--no-latency` and the runbook has no open-loop latency test.
+- The objective is batch-offline throughput: maximize saturated output tokens per second per dollar. Latency is not a target, so the throughput benchmark passes `--no-latency`. The open-loop latency test is optional and uses the shipped 500 ms TTFT and 50 ms TPOT targets.
 - Recommend the chained workflow: one yearly-outline call of about 1,500 output tokens, then parallel unit-expansion calls of about 1,500 to 2,000 output tokens each. Every call fits the 8,192-token context and batches well.
 - Run Profile A, `education_outline500_1500`, then Profile B, `education_unit_deep_dive2500_2500`, for each unit. Profile B is the primary profile because unit calls dominate the token volume.
 - Run Profile C, `education_year_plan1000_4000`, only as a one-shot comparison against the chained workflow.
