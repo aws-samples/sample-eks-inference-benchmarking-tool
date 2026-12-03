@@ -8,12 +8,16 @@ skipping a pod after its first failed read; and the line formats, which must nev
 row regex. The wire checks run the throughput harness against 8 local mocks behind a seeded proxy
 that, like a Service, picks one mock per connection: the imbalance must show, pod routing must
 remove it at the same in-flight depth, and a pod left out of the list or on a dead port must make
-the accounting INVALID. They talk only to local mocks."""
+the accounting INVALID. The suite wire checks run the corpus sweep through main.py suite, once with
+--pod-accounting and once with --spread-pods, and read both result files the way
+scripts/bench_recap.py does. They talk only to local mocks."""
 import asyncio
 import os
+import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -30,6 +34,14 @@ CHECK_ENV = {
 MOCK_ENV = {"MOCK_MAX_SEQS": "4", "MOCK_REQUEST_S": "0.2"}
 MOCK_COUNT = 8
 PROXY_SEED = 0
+# The suite runs the whole corpus sweep, so its mocks serve faster: about 20 s per run.
+SUITE_MOCK_ENV = {**MOCK_ENV, "MOCK_REQUEST_S": "0.1"}
+SUITE_ARGS = ["--protocol", "corpus", "--reps", "1", "--no-latency", "--skip-accuracy",
+              "--no-provenance", "--allow-loopback-latency", "--instance", "mock.xlarge",
+              "--config", "c", "--model-tag", "mock", "--quant", "q", "--model-id", "mock-model"]
+RECAP_READERS = ("is_open_loop", "c512_row", "c1_ttft", "output_cap", "input_tokens",
+                 "output_cell", "recorded_kv")
+OPT_IN_LOCK_LINES = ("  routing       :", "  pod accounting:")
 
 # Fixed inputs for the counter checks, with two engines and an aborted request.
 METRICS_FIXTURE = "\n".join([
@@ -278,14 +290,20 @@ def run_throughput(port: int, endpoints: str, sweep: str, num_requests: int,
     return done.returncode, done.stdout
 
 
+def start_proxy(ports: list[int]) -> tuple[subprocess.Popen, int]:
+    """Start a proxy mock seeded with PROXY_SEED in front of the mocks: (process, its port)."""
+    proxy_port = free_port()
+    proxy = start_mock(proxy_port, MOCK_PROXY_BACKENDS=",".join(f"127.0.0.1:{p}" for p in ports),
+                       MOCK_PROXY_SEED=str(PROXY_SEED))
+    return proxy, proxy_port
+
+
 def through_proxy(ports: list[int], endpoints: str, routing: str = "service") -> tuple[int, str]:
     """Run one level of 32 through a fresh proxy seeded with PROXY_SEED, so every run splits alike.
 
     Under pod routing the proxy stays the configured endpoint, but the workers bypass it.
     """
-    proxy_port = free_port()
-    proxy = start_mock(proxy_port, MOCK_PROXY_BACKENDS=",".join(f"127.0.0.1:{p}" for p in ports),
-                       MOCK_PROXY_SEED=str(PROXY_SEED))
+    proxy, proxy_port = start_proxy(ports)
     try:
         return run_throughput(proxy_port, endpoints, "32", 64, routing)
     finally:
@@ -398,10 +416,108 @@ def wire_checks() -> None:
         stop(mocks)
 
 
+def run_suite(ports: list[int], flag: str, out_dir: Path) -> tuple[int, Path | None]:
+    """Run main.py suite through a fresh proxy, all mocks listed: (exit code, result file)."""
+    proxy, proxy_port = start_proxy(ports)
+    try:
+        done = subprocess.run(
+            [sys.executable, str(Path(__file__).parent / "main.py"), "suite", *SUITE_ARGS,
+             "--endpoint", f"http://127.0.0.1:{proxy_port}/v1",
+             "--pod-endpoints", endpoint_list(ports), flag, "--out-dir", str(out_dir)],
+            capture_output=True, text=True, timeout=600)
+    finally:
+        stop([proxy])
+    files = sorted(out_dir.glob("*.txt"))
+    return done.returncode, files[0] if len(files) == 1 else None
+
+
+def aggregate_rows(text: str) -> int:
+    """How many level rows the AGGREGATE table holds, read between it and REQUEST SUCCESS."""
+    table = text.split("AGGREGATE", 1)[-1].split("REQUEST SUCCESS", 1)[0]
+    return len(re.findall(r"(?m)^\s+\d+(\s+[0-9.]+){4}$", table))
+
+
+def without_pod_lines(text: str) -> str:
+    """The file without its two opt-in lock lines and its PER-POD BALANCE section."""
+    lines = text.splitlines()
+    heads = [i for i, line in enumerate(lines) if line.startswith("PER-POD BALANCE")]
+    if heads:
+        end = next((i for i in range(heads[0], len(lines)) if not lines[i]), len(lines))
+        lines = lines[:heads[0] - 1] + lines[end:]
+    return "\n".join(line for line in lines if not line.startswith(OPT_IN_LOCK_LINES)) + "\n"
+
+
+def bench_recap():
+    """Import scripts/bench_recap.py, the one reader of result-file content."""
+    import config
+    scripts = str(config.PROJECT_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import bench_recap as module
+    return module
+
+
+def recap_values(text: str) -> dict:
+    """What every bench_recap.py reader takes from a result file."""
+    return {name: getattr(bench_recap(), name)(text) for name in RECAP_READERS}
+
+
+def suite_file_checks(code: int, path: Path | None, label: str) -> str:
+    """Both suite runs exit 0 and write one file whose AGGREGATE table bench_recap.py reads."""
+    text = path.read_text() if path else ""
+    check(f"the {label} suite run exits 0 and writes one result file", code == 0 and bool(path),
+          f"exit {code} file={path}")
+    check(f"the {label} file has six AGGREGATE rows and bench_recap.c512_row() reads 512",
+          aggregate_rows(text) == 6 and bench_recap().c512_row(text) is not None,
+          f"rows={aggregate_rows(text)} c512={bench_recap().c512_row(text)}")
+    return text
+
+
+def suite_service_checks(ports: list[int], out_dir: Path) -> None:
+    """--pod-accounting through the proxy: IMBALANCED, and invisible to every bench_recap reader."""
+    code, path = run_suite(ports, "--pod-accounting", out_dir / "service")
+    text = suite_file_checks(code, path, "--pod-accounting")
+    stripped = without_pod_lines(text)
+    check("every bench_recap.py reader reads the Service-routed file as if it had no pod lines",
+          "PER-POD" not in stripped and recap_values(text) == recap_values(stripped),
+          f"{recap_values(text)} != {recap_values(stripped)}")
+    check("the Service-routed file shows IMBALANCED in its PER-POD BALANCE section",
+          any(line.startswith("  conc=") and "verdict=IMBALANCED" in line
+              for line in text.split("PER-POD BALANCE", 1)[-1].splitlines()),
+          "no IMBALANCED row")
+
+
+def suite_spread_checks(ports: list[int], out_dir: Path) -> None:
+    """--spread-pods: a -podspread file whose lock records pod routing."""
+    code, path = run_suite(ports, "--spread-pods", out_dir / "spread")
+    text = suite_file_checks(code, path, "--spread-pods")
+    check("the spread file's name contains -podspread-corpus-",
+          bool(path) and "-podspread-corpus-" in path.name, str(path))
+    check("the spread file's lock says routing: pods",
+          bool(re.search(r"(?m)^\s+routing\s+:\s+pods\b", text)), "no routing: pods lock line")
+
+
+def suite_wire_checks() -> None:
+    """Drive main.py suite against local mocks, once Service-routed and once pod-routed."""
+    print("suite wire checks (corpus sweep, 8 mocks behind a seeded per-connection proxy):")
+    mocks: list[subprocess.Popen] = []
+    try:
+        ports = []
+        for _ in range(MOCK_COUNT):
+            ports.append(free_port())
+            mocks.append(start_mock(ports[-1], **SUITE_MOCK_ENV))
+        with tempfile.TemporaryDirectory(prefix="verify-balance-") as scratch:
+            suite_service_checks(ports, Path(scratch))
+            suite_spread_checks(ports, Path(scratch))
+    finally:
+        stop(mocks)
+
+
 def main() -> int:
     """Run all checks; exit nonzero if any FAILED."""
     static_checks()
     wire_checks()
+    suite_wire_checks()
     print(f"\n{_passed} passed, {_failed} failed")
     return 1 if _failed else 0
 
