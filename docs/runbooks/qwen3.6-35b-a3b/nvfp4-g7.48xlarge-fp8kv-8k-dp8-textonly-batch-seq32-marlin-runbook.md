@@ -134,6 +134,32 @@ Open-loop (Poisson arrivals) capacity: the request rate the server sustains with
    ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-batch-seq32-marlin-server-qps.sh
    ```
 
+## Autoscaling
+
+Run more replicas by adding `g7.48xlarge` nodes, eight single-GPU replicas per node. Each replica requests one GPU, so Karpenter launches another `g7.48xlarge` once the existing nodes' GPUs are full. Replicas share no state, so throughput grows with replica count.
+
+- **Raise the node pool limit first.** `provision-capacity.sh` caps `bench-g7-48xlarge` at one node's GPU count, `limits: nvidia.com/gpu: 8`, so replicas beyond eight stay Pending until the limit equals the replica count.
+- **Scale in multiples of eight** so every node's GPUs are used. A ninth replica launches a whole `g7.48xlarge` for one GPU.
+- **Set a fixed replica count** for a steady fleet, or let an autoscaler such as KEDA manage `replicas` between a minimum and a maximum.
+- **Spread nodes across Availability Zones** with a topology spread constraint on `topology.kubernetes.io/zone` once more than one node runs, so a zone outage does not take every replica.
+- **Scale on queued work, not GPU utilization.** A replica reaches its throughput ceiling at its 32-sequence admission cap, so a busy GPU looks the same at 32 requests as at 500. Scale on queue backlog per replica, ideally in output tokens: replicas = queued output tokens ÷ (output tokens per second per replica × acceptable drain time).
+- **Feed each replica directly.** This runbook's Service balances TCP connections rather than work, which left some replicas idle while others queued. Have workers pull from a shared queue and keep at most 32 requests in flight per replica, or reach pods individually through a headless Service.
+- **Plan for a 5 to 7 minute cold start** per new node: node launch, checkpoint sync from S3, image pull, and vLLM startup. Scale out on backlog growth rather than waiting for a large backlog.
+- **Scale in slowly** with a cooldown of at least 10 to 15 minutes, and keep the pod's termination grace period longer than the longest in-flight call.
+- **Stay within quota.** Each `g7.48xlarge` uses 192 vCPUs of the On-Demand G and VT quota, `L-DB2E81BA`. Cap the autoscaler's maximum below the account's remaining headroom.
+
+1. (Optional) Raise the node pool's GPU limit to the replica count.
+   ```bash
+   kubectl --context "$EKS_CLUSTER_NAME" patch nodepool bench-g7-48xlarge \
+       --type merge -p '{"spec":{"limits":{"nvidia.com/gpu":16}}}'
+   ```
+
+2. (Optional) Scale the inference server to that replica count.
+   ```bash
+   kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" scale \
+       deployment/qwen36-vllm-g7-nvfp4-8k-dp8-batch-seq32-marlin --replicas=16
+   ```
+
 ## Tear down
 
 ```bash
