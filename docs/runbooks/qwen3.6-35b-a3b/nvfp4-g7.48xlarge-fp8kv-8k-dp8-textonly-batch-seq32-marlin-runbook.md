@@ -1,6 +1,6 @@
 # Qwen3.6-35B-A3B NVFP4 with an FP8 KV cache on g7.48xlarge, eight text-only batch replicas, Marlin MoE
 
-Serves [`nvidia/Qwen3.6-35B-A3B-NVFP4`](https://huggingface.co/nvidia/Qwen3.6-35B-A3B-NVFP4) for batch-offline curriculum generation and tool calls as eight independent single-GPU replicas behind one Service, using [`nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-batch-seq32-marlin.yaml`](../../../vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-batch-seq32-marlin.yaml). Each replica runs vLLM 0.34 with the Marlin W4A16 MoE backend, the control arm for the B12X recipe.
+Serves [`nvidia/Qwen3.6-35B-A3B-NVFP4`](https://huggingface.co/nvidia/Qwen3.6-35B-A3B-NVFP4) for batch-offline curriculum generation and tool calls as eight independent single-GPU replicas behind one Service, using [`nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-batch-seq32-marlin.yaml`](../../../vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.48xlarge-fp8kv-8k-dp8-textonly-batch-seq32-marlin.yaml). Each replica runs vLLM 0.34 with the Marlin W4A16 MoE backend.
 
 ## Capacity sizing
 
