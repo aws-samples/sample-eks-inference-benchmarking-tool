@@ -4,7 +4,15 @@ second, requests per second and end-to-end p50 and p99 per level. It is non-stre
 so the client does one response parse per request and can never become the bottleneck the way a
 per-token SSE parser can. Use latency.py for token-level timing and arrival_rate.py for SLA
 behaviour at a given arrival rate, since the three answer different questions and their numbers are
-not interchangeable."""
+not interchangeable.
+
+By default every request goes to VLLM_API_URL over one keep-alive pool per level, and a Kubernetes
+Service picks a pod once per connection, so the pods behind it can hold unequal shares of the
+level. With POD_ENDPOINTS set, each pod's vLLM counters are read before and after every level, on
+a separate session outside the measured window, and POD_LEVEL and POD_BALANCE lines report how the
+work split. THROUGHPUT_ROUTING=pods bypasses the Service: each pod gets its own session, worker i
+sends every request to pod i mod N, and so each pod holds concurrency/N connections, plus or minus
+one, while the total in flight stays exactly concurrency."""
 import asyncio
 import contextlib
 import sys

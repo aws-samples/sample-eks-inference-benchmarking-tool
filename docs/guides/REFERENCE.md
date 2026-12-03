@@ -29,6 +29,7 @@ Complete specification of the measurement tool: the commands, their flags, the e
 | `verify-prompts` | Measure the pinned prompts against a real tokenizer, raw and wire. `list-prompts` lists them. | `.[tokenizer]` |
 | `selftest-aiperf` | Regression checks for the AIPerf adapter: profile conversion, output-cap propagation, request scaling, stdout contract, success floor on a deliberately broken run. Runs against a local mock, no GPU. | `.[aiperf]` for the wire checks; static checks run without it |
 | `selftest-openloop` | Regression checks for the LoadGen harness: percentile-certification floor, warmup isolation, failure attribution, circuit breaker, dead-server exclusion. Runs against a local mock, no GPU. | `.[loadgen]` for the wire checks; static checks run without it |
+| `selftest-balance` | Regression checks for per-pod accounting and pod routing: endpoint validation, counter sums, verdict thresholds, unreachable pods, line formats and the launcher's EndpointSlice merge. Its wire checks run the throughput harness and the suite against 8 local mocks behind a proxy that picks one mock per connection, like a Service: the imbalance must show under Service routing and disappear under `--spread-pods`. No GPU or cluster. | n/a |
 | `selftest-accuracy-gate` | Regression checks for fingerprint aggregation and truncation tolerance using synthetic item lists and local references. Runs locally, no server or GPU. | n/a |
 | `validate-manifests [recipe…]` | Prove a recipe in [`vllm-recipes/`](../../vllm-recipes/) passes the flags it is written to pass, that its Service points at the port vLLM binds, and that no variable its script reads is left undefined. Checks every recipe when given no argument, which is the pre-deploy gate; name one to check only what you are about to apply. Nothing under `k8s/examples/` is in scope. | n/a |
 
@@ -48,6 +49,10 @@ These are the flags that place the run in the cluster. Everything `measure` does
 | `--capture-accuracy-reference` | off | Capture a reference in the in-cluster Job instead of running a benchmark, forwarding accuracy options such as `--mode`, `--model-tag`, `--config`, and `--model-id`. `capture-reference` sets this for you and is the documented spelling. The launcher extracts the JSON into `docs/accuracy/`; capture remains a separate run from benchmark checking. |
 | `--keep-job` | off | Leave the Job and code ConfigMap in place for debugging. |
 | `--dry-run` | off | Pack and render, create nothing. Needs no cluster access. |
+| `--pod-accounting` | off | Read each pod's vLLM counters before and after every level and add a `PER-POD BALANCE` section to the result. The launcher discovers the endpoints from the Service's EndpointSlices, keeps the ready ones, and forwards them as `--pod-endpoints`. Requests still go through the Service. Throughput-harness protocols only (`corpus`, `reasoning`), and refused for `capture-reference`. A failed discovery exits 1 before anything is created. A dry run discovers nothing and prints that endpoints are resolved at launch. |
+| `--spread-pods` | off | Pin the throughput workers round-robin to the Service's pods instead of sending requests through the Service, with per-pod accounting on. Discovers the endpoints from the Service's EndpointSlices, like `--pod-accounting`, and has the same scope and failure rules. Needs `--no-latency`. The result gets `podspread` in its filename. |
+
+A run with neither `--pod-accounting` nor `--spread-pods` discovers nothing and reads no `/metrics`. Passing `--pod-endpoints` yourself skips discovery.
 
 ## `measure-local` flags
 
@@ -77,6 +82,9 @@ These are the flags that place the run in the cluster. Everything `measure` does
 | `--no-provenance` | off | Skip provenance capture. The result then carries no evidence of NCCL transport, KV sizing or GPU topology. |
 | `--k8s-context` | current kubectl context | Context used for pod discovery and provenance capture only. `measure` does not need it: it captures provenance itself, reusing `--context`. |
 | `--namespace` | none (required) | Namespace used for pod discovery and provenance capture only. Required unless `--no-provenance` is given, and checked before the sweep starts rather than after it. |
+| `--pod-endpoints` | none | `name=ip:port,...` of the pods behind the endpoint, validated at parse time. On a throughput-harness protocol (`corpus`, `reasoning`), each pod's vLLM counters are read before and after every level, outside the measured window, and the result gains a `PER-POD BALANCE` section and `routing` and `pod accounting` lock lines. On any other protocol it is ignored with a note. `measure-local` cannot discover pods, so accounting runs only when you pass this. |
+| `--pod-accounting` | off | Require per-pod accounting: refuse to run without `--pod-endpoints`, or on a protocol whose harness is not `throughput`. It changes nothing else. |
+| `--spread-pods` | off | Pin worker `i` to pod `i mod N` from `--pod-endpoints` instead of `--endpoint`, with per-pod accounting on. Needs `--pod-endpoints` and `--no-latency`, and a throughput-harness protocol. The lock's `routing` line reads `pods (<N> endpoints, workers round-robin)`, and the filename gains `podspread` after the config. |
 | `--dry-run` | off | Print the protocol lock and output paths, run nothing. Needs no server. Useful as a first step to review the conditions before spending GPU time. |
 
 ## Environment knobs
@@ -98,6 +106,8 @@ These are the flags that place the run in the cluster. Everything `measure` does
 | `ABORT_AFTER_FAILURES` | `50` | Consecutive open-loop failures after which the client stops sending. A level whose server has become unreachable cannot produce a measurement, so the run stops rather than continuing to issue requests. |
 | `THROUGHPUT_FILL_LEVELS` | on | Size each level to whole waves so it reaches its labelled in-flight depth. |
 | `THROUGHPUT_MIN_WAVES` | `2` | Minimum whole waves per level. |
+| `POD_ENDPOINTS` | empty | `name=ip:port,...` of the pods whose vLLM counters the throughput harness reads around each level. Empty reads none. The suite always sets it from `--pod-endpoints`, overwriting any inherited value. |
+| `THROUGHPUT_ROUTING` | `service` | `service` sends every request to `VLLM_API_URL`; `pods` pins worker `i` to `POD_ENDPOINTS` entry `i mod N` and needs `POD_ENDPOINTS`. The suite always sets it, to `pods` only under `--spread-pods`. |
 | `PROMPT_PROFILE` | unset | Pinned profile name. Takes precedence over the generated modes. |
 | `PROMPT_MODE` | `unique` | Generated-prompt fallback: `unique`, `legacy`, `shared_prefix`. |
 | `PROMPT_TOKENS` | `0` | Target input length for generated prompts; `0` means short natural prompts. |
@@ -138,6 +148,8 @@ Each of these rules reflects a case where two figures are not directly comparabl
 - **AIPerf streaming metrics do not share a column with `latency.py` metrics.** They are different quantities: AIPerf separates client-side queueing from time-to-first-token, `latency.py` folds them together, and the gap reached 41% at concurrency 32 on the same server. `latency.py` is the source for published TTFT/TPOT figures; the AIPerf-backed protocols report their own streaming columns and are read on their own terms.
 - **Trace replays compare only against replays of the same trace.** The lock records the trace path and its SHA-256 for this reason. A regenerated trace is a new workload even when the generator and seed are the same.
 - **Open-loop figures do not share a table with the concurrency sweeps.** Arrival rate and in-flight depth are different independent variables, and `openloop_tokens_per_sec` is named so the difference is visible in the column itself.
+- **A `podspread` result compares only with other `podspread` results.** Its workers bypass the Service and hold an even share of connections on each pod, so it measures what N fully fed replicas can do, not the Service path. Its lock's `routing` line reads `pods`, and its filename carries `podspread`.
+- **A file without a `routing` line was Service-routed.** Only a run with per-pod accounting on writes the line. A default run writes none, so an old or new file without it sent every request through the Service, as does a file whose line reads `service`.
 - **A flagged cell is not a usable result.** Any cell whose spread across reps exceeds 10% is marked `distrust this cell` in the file, and any level that lost requests excludes its whole rep from the medians. Both are printed in the file rather than suppressed.
 
 ## Trusting the open-loop verdict
