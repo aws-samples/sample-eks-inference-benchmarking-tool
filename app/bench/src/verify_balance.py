@@ -4,14 +4,15 @@ split unevenly across vLLM replicas while the node total hides it. pod_balance.p
 counters around a level and reports the spread. These checks cover the parts that must not drift:
 endpoint validation, because the list travels through an unquoted bash expansion in the Job; the
 counter sums, which must ignore aborted requests and the _created series; the verdict thresholds;
-skipping a pod after its first failed read; and the line formats, which must never match a suite
-row regex. The wire checks run the throughput harness against 8 local mocks behind a seeded proxy
+skipping a pod after its first failed read; the line formats, which must never match a suite
+row regex; and the launcher's EndpointSlice merge, which picks the pods an opt-in run reads. The wire checks run the throughput harness against 8 local mocks behind a seeded proxy
 that, like a Service, picks one mock per connection: the imbalance must show, pod routing must
 remove it at the same in-flight depth, and a pod left out of the list or on a dead port must make
 the accounting INVALID. The suite wire checks run the corpus sweep through main.py suite, once with
 --pod-accounting and once with --spread-pods, and read both result files the way
 scripts/bench_recap.py does. They talk only to local mocks."""
 import asyncio
+import json
 import os
 import re
 import socket
@@ -60,6 +61,26 @@ METRICS_FIXTURE = "\n".join([
     'vllm:request_success_created{engine="1",finished_reason="abort",model_name="m"} 1.7e9',
 ])
 
+
+# Two slices of one Service, with a not-ready pod and vllm-a's address listed in both.
+SLICES_FIXTURE = json.dumps({"items": [
+    {"metadata": {"name": "z-1"}, "ports": [{"port": 8000}], "endpoints": [
+        {"addresses": ["10.0.0.11"], "conditions": {"ready": True},
+         "targetRef": {"kind": "Pod", "name": "vllm-a"}},
+        {"addresses": ["10.0.0.12"], "conditions": {"ready": True},
+         "targetRef": {"kind": "Pod", "name": "vllm-b"}},
+        {"addresses": ["10.0.0.13"], "conditions": {"ready": False},
+         "targetRef": {"kind": "Pod", "name": "vllm-c"}}]},
+    {"metadata": {"name": "z-2"}, "ports": [{"port": 8000}], "endpoints": [
+        {"addresses": ["10.0.0.11"], "conditions": {"ready": True},
+         "targetRef": {"kind": "Pod", "name": "vllm-a"}},
+        {"addresses": ["10.0.0.14"], "conditions": {"ready": True},
+         "targetRef": {"kind": "Pod", "name": "vllm-d"}}]}]})
+TWO_PORT_SLICES_FIXTURE = json.dumps({"items": [
+    *json.loads(SLICES_FIXTURE)["items"],
+    {"metadata": {"name": "z-3"}, "ports": [{"port": 8000}, {"port": 8001}], "endpoints": [
+        {"addresses": ["10.0.0.15"], "conditions": {"ready": True},
+         "targetRef": {"kind": "Pod", "name": "vllm-e"}}]}]})
 _passed = 0
 _failed = 0
 
@@ -232,14 +253,27 @@ def format_checks() -> None:
           bool(lines) and not matched, "; ".join(matched))
 
 
+def ready_endpoint_checks() -> None:
+    """ready_endpoints merges slices, keeps ready pods once each, and refuses a two-port slice."""
+    import launcher
+    entries, reason = launcher.ready_endpoints(SLICES_FIXTURE)
+    check("ready_endpoints merges two slices, drops the not-ready pod and the duplicate address",
+          entries == ["vllm-a=10.0.0.11:8000", "vllm-b=10.0.0.12:8000", "vllm-d=10.0.0.14:8000"]
+          and reason == "", f"{entries} {reason!r}")
+    entries, reason = launcher.ready_endpoints(TWO_PORT_SLICES_FIXTURE)
+    check("ready_endpoints refuses a slice with more than one port",
+          entries == [] and "2 ports" in reason, f"{entries} {reason!r}")
+
+
 def static_checks() -> None:
-    """Endpoint, counter, verdict, unreachable-pod and line-format checks. No network."""
+    """Endpoint, counter, verdict, unreachable-pod, line-format and EndpointSlice checks."""
     print("static checks:")
     endpoint_checks()
     counter_checks()
     verdict_checks()
     unreachable_checks()
     format_checks()
+    ready_endpoint_checks()
 
 
 def free_port() -> int:
