@@ -23,7 +23,8 @@ from pathlib import Path
 
 import config
 import verify_profiles
-from stats import git_revision, shell_output, shell_result, spread_fraction, utc_stamp
+from stats import (git_revision, parse_prometheus, shell_output, shell_result, spread_fraction,
+                   utc_stamp)
 
 # Client CPU fraction above which a level may be measuring the harness, not the server.
 CLIENT_CPU_SUSPECT = config.CLIENT_CPU_SUSPECT
@@ -470,11 +471,6 @@ PROVENANCE_FACTS = (
      "last"),
 )
 
-_PROMETHEUS_SAMPLE = re.compile(
-    r"^([A-Za-z_:][A-Za-z0-9_:]*)(?:\{(.*)\})?\s+"
-    r"([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|[-+]?Inf|NaN)$")
-_PROMETHEUS_LABEL = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:\\.|[^"\\])*)"')
-
 
 def reduce_matches(logs: str, pattern: str, how: str) -> str:
     """Reduce every match of one legacy log pattern to one reportable value."""
@@ -490,28 +486,6 @@ def reduce_matches(logs: str, pattern: str, how: str) -> str:
     numeric = [(float(v.rstrip("%")), v) for v in values if v.rstrip("%").replace(".", "", 1)
                .isdigit()]
     return max(numeric)[1] if numeric else values[-1]
-
-
-def parse_prometheus(metrics: str) -> list[tuple[str, dict[str, str], float]]:
-    """Parse the Prometheus text subset needed for provenance, without a new dependency."""
-    samples = []
-    for line in metrics.splitlines():
-        match = _PROMETHEUS_SAMPLE.match(line.strip())
-        if not match:
-            continue
-        name, raw_labels, raw_value = match.groups()
-        labels = {}
-        for key, raw in _PROMETHEUS_LABEL.findall(raw_labels or ""):
-            try:
-                labels[key] = json.loads(f'"{raw}"')
-            except (ValueError, json.JSONDecodeError):
-                labels[key] = raw
-        try:
-            value = float(raw_value)
-        except ValueError:
-            continue
-        samples.append((name, labels, value))
-    return samples
 
 
 def metric_info(samples: list[tuple[str, dict[str, str], float]],
