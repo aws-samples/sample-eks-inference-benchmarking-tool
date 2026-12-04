@@ -1,0 +1,58 @@
+#
+# Eight mock vLLM replicas behind one ClusterIP Service, for rehearsing a multi-replica benchmark on a CPU node before spending GPU time.
+# Create the ConfigMap that carries the mock server first, in the same namespace:
+#   kubectl create configmap mock-vllm-server --from-file=mock_server.py=app/bench/src/mock_server.py
+# Then run eks-bench measure with --service mock-vllm --model-id mock-model, and delete the namespace afterwards.
+#
+# SUBSTITUTE: the `workload: cpu` nodeSelector, if your CPU NodePool labels its nodes differently.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-vllm
+  labels: { app: mock-vllm }
+spec:
+  replicas: 8
+  selector:
+    matchLabels: { app: mock-vllm }
+  template:
+    metadata:
+      labels: { app: mock-vllm }
+    spec:
+      nodeSelector:
+        workload: cpu
+      containers:
+        - name: mock
+          image: python:3.12
+          command: ["bash", "-c"]
+          args:
+            - pip install -q --no-cache-dir aiohttp==3.14.5 && exec python3 -u /app/mock_server.py
+          env:
+            - { name: MOCK_HOST, value: "0.0.0.0" }
+            - { name: MOCK_PORT, value: "8000" }
+            # Admits four requests at once per replica, like vLLM's --max-num-seqs.
+            - { name: MOCK_MAX_SEQS, value: "4" }
+          ports:
+            - { name: http, containerPort: 8000 }
+          readinessProbe:
+            httpGet: { path: /v1/models, port: http }
+            periodSeconds: 2
+          resources:
+            # Eight replicas at 2 CPU need a node with room left for the 8-CPU bench Job, so one node holds both.
+            requests: { cpu: "2", memory: 256Mi }
+            limits: { cpu: "2", memory: 512Mi }
+          volumeMounts:
+            - { name: server, mountPath: /app }
+      volumes:
+        - name: server
+          configMap: { name: mock-vllm-server }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-vllm
+  labels: { app: mock-vllm }
+spec:
+  type: ClusterIP
+  selector: { app: mock-vllm }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
