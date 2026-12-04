@@ -7,12 +7,13 @@ behaviour at a given arrival rate, since the three answer different questions an
 not interchangeable.
 
 By default every request goes to VLLM_API_URL over one keep-alive pool per level, and a Kubernetes
-Service picks a pod once per connection, so the pods behind it can hold unequal shares of the
-level. With POD_ENDPOINTS set, each pod's vLLM counters are read before and after every level, on
-a separate session outside the measured window, and POD_LEVEL and POD_BALANCE lines report how the
-work split. THROUGHPUT_ROUTING=pods bypasses the Service: each pod gets its own session, worker i
-sends every request to pod i mod N, and so each pod holds concurrency/N connections, plus or minus
-one, while the total in flight stays exactly concurrency."""
+Service picks a pod once per connection. An HTTP/1.1 connection carries one request at a time, so a
+pod's in-flight depth equals its connection count, and an uneven connection split is an uneven
+split of the level's work. With POD_ENDPOINTS set, each pod's vLLM counters are read before and
+after every level, on a separate session outside the measured window, and POD_LEVEL and POD_BALANCE
+lines report how the work split. THROUGHPUT_ROUTING=pods bypasses the Service: each pod gets its own
+session, worker i sends every request to pod i mod N, and so each pod holds concurrency/N
+connections, plus or minus one, while the total in flight stays exactly concurrency."""
 import asyncio
 import contextlib
 import sys
@@ -70,7 +71,11 @@ def open_session(concurrency: int) -> aiohttp.ClientSession:
 
 
 def pod_workers(pod_count: int, concurrency: int) -> list[int]:
-    """How many of `concurrency` round-robin workers land on each of `pod_count` pods."""
+    """How many of `concurrency` round-robin workers land on each of `pod_count` pods.
+
+    Each worker holds one connection with one request in flight, so this is also each pod's
+    in-flight depth.
+    """
     return [len(range(index, concurrency, pod_count)) for index in range(pod_count)]
 
 

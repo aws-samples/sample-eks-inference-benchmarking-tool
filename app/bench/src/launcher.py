@@ -40,7 +40,10 @@ RESULT_BLOCK = re.compile(
     re.M | re.S)
 EXIT_CODE = re.compile(r"runner exit code: (\d+)")
 
-# Suite flags that need the Service's pod endpoints, which only this launcher can discover.
+# Suite flags that need the Service's pod endpoints, which the launcher lists with the operator's
+# kubectl credentials. The Job sets no serviceAccountName, so it runs as the namespace's default
+# ServiceAccount, which cannot list EndpointSlices or pods unless granted, and its image has no
+# kubectl.
 POD_FLAGS = ("--pod-accounting", "--spread-pods")
 
 

@@ -1,8 +1,10 @@
-"""Per-pod accounting for a closed-loop level served by several vLLM pods behind one Service. A
-ClusterIP Service picks a pod once per TCP connection, so a level's keep-alive connections can split
-unevenly across pods while the summary table reports only the node total. This module reads each
-pod's vLLM counters over HTTP before and after a level, outside the measured window, and turns the
-difference into per-pod POD_LEVEL lines and one POD_BALANCE verdict per level.
+"""Per-pod accounting for a closed-loop level served by several vLLM pods behind one Service. In
+kube-proxy's iptables mode a ClusterIP Service picks a pod uniformly at random for each new TCP
+connection, with no round-robin, and connection tracking keeps that connection on that pod. A
+level's keep-alive connections can therefore split unevenly across pods while the summary table
+reports only the node total. This module reads each pod's vLLM counters over HTTP before and after
+a level, outside the measured window, and turns the difference into per-pod POD_LEVEL lines and one
+POD_BALANCE verdict per level.
 
 Each check returns (problems, notes) and balance_row() only concatenates them. A problem makes the
 level's accounting INVALID; a note is an imbalance finding that leaves it valid. A pod whose read
