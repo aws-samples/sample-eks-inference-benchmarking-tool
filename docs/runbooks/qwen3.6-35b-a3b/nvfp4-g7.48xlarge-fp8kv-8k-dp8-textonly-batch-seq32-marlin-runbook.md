@@ -100,6 +100,7 @@ The recipe assigns one complete model to each 32 GiB GPU and admits 32 active se
        --out-dir docs/results \
        --no-latency \
        --reps 1 \
+       --pod-accounting \
        --dry-run
    ```
 
@@ -117,7 +118,45 @@ The recipe assigns one complete model to each 32 GiB GPU and admits 32 active se
            -l app=qwen36-vllm-g7-nvfp4-8k-dp8-batch-seq32-marlin -o jsonpath='{.items[0].metadata.name}')" \
        --out-dir docs/results \
        --no-latency \
-       --reps 1
+       --reps 1 \
+       --pod-accounting
+   ```
+
+5. (Optional) Dry-run the benchmark with connections spread evenly across the eight replicas.
+   ```bash
+   eks-bench measure \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service qwen36-vllm-g7-nvfp4-8k-dp8-batch-seq32-marlin \
+       --protocol corpus --profile education_unit_deep_dive2500_2500 \
+       --instance g7.48xlarge --model-tag qwen3.6-35b-a3b \
+       --config nvfp4-fp8kv-8k-dp8-textonly-batch-seq32-marlin --quant nvfp4 \
+       --model-id qwen3.6-35b-a3b \
+       --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
+       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+           -l app=qwen36-vllm-g7-nvfp4-8k-dp8-batch-seq32-marlin -o jsonpath='{.items[0].metadata.name}')" \
+       --out-dir docs/results \
+       --no-latency \
+       --reps 1 \
+       --spread-pods \
+       --dry-run
+   ```
+
+6. (Optional) Run the benchmark with connections spread evenly across the eight replicas.
+   ```bash
+   eks-bench measure \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service qwen36-vllm-g7-nvfp4-8k-dp8-batch-seq32-marlin \
+       --protocol corpus --profile education_unit_deep_dive2500_2500 \
+       --instance g7.48xlarge --model-tag qwen3.6-35b-a3b \
+       --config nvfp4-fp8kv-8k-dp8-textonly-batch-seq32-marlin --quant nvfp4 \
+       --model-id qwen3.6-35b-a3b \
+       --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
+       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+           -l app=qwen36-vllm-g7-nvfp4-8k-dp8-batch-seq32-marlin -o jsonpath='{.items[0].metadata.name}')" \
+       --out-dir docs/results \
+       --no-latency \
+       --reps 1 \
+       --spread-pods
    ```
 
 ## Latency test
@@ -183,4 +222,7 @@ kubectl --context "$EKS_CLUSTER_NAME" delete \
 - vLLM 0.34 logs that `--max-cudagraph-capture-size` is deprecated. The flag still caps decode CUDA graphs at 32 requests to match `--max-num-seqs`.
 - The deploy script fails unless the KV cache is FP8, prefix caching is off, KV max concurrency at 8,192 tokens is at least 32, FlashInfer selected XQA decode on SM120, and vLLM logged `Using MARLIN NvFp4 MoE backend`.
 - Prove traffic balance from per-pod request and token counters at peak load; a Kubernetes Service balances TCP connections rather than request cost.
+- `--pod-accounting` reads each pod's vLLM counters between levels and reports the per-pod spread in a `PER-POD BALANCE` section; a run without it is unchanged.
+- `--spread-pods` pins connections round-robin to the eight pods, needs `--no-latency`, and writes a separate `-podspread` result file.
+- The Kubernetes Service picks a pod per connection, so the default split across replicas is uneven.
 - Tear down the deployment and Karpenter resources immediately after measurement.
