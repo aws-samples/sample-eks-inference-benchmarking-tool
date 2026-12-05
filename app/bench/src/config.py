@@ -155,6 +155,12 @@ TRANSPORT_ABORT_SHARE = env_float("TRANSPORT_ABORT_SHARE", 0.10)
 # Guarantees a level reaches its labelled depth, so a row cannot claim a concurrency never applied.
 THROUGHPUT_FILL_LEVELS = env_flag("THROUGHPUT_FILL_LEVELS", True)
 
+# Pods whose vLLM counters are read around each level, as name=ip:port,...; empty reads none.
+POD_ENDPOINTS = env_str("POD_ENDPOINTS", "")
+
+# "service" sends every request through VLLM_API_URL; "pods" pins worker i to POD_ENDPOINTS entry i mod N.
+THROUGHPUT_ROUTING = env_str("THROUGHPUT_ROUTING", "service")
+
 
 # ---------------------------------------------------------------------------- #
 #                        LATENCY HARNESS (CLOSED LOOP)                         #
@@ -466,6 +472,10 @@ CLIENT_CPU_SUSPECT = 0.85
 
 # Max run-to-run spread (fraction of median) before a cell is distrusted.
 MAX_SPREAD = 0.10
+# Busiest-to-least-busy pod output-token ratio above which a level is reported IMBALANCED.
+POD_SPREAD_LIMIT = 1.25
+# Fewest requests per expected-active pod for a level to get a balance verdict at all.
+POD_MIN_REQUESTS = 8
 
 
 # ---------------------------------------------------------------------------- #

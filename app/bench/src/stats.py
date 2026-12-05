@@ -3,6 +3,8 @@ dependency direction rather than size: anything here could be lifted into an unr
 unchanged. Statistics live here because three harnesses once computed percentiles three slightly
 different ways, which made p99 figures from different files quietly incomparable."""
 import hashlib
+import json
+import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,6 +76,38 @@ def distinct_ngram_ratio(text: str, n: int) -> float:
         return 1.0
     grams = [tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)]
     return len(set(grams)) / len(grams)
+
+
+# ---------------------------------------------------------------------------- #
+#                               PROMETHEUS TEXT                                #
+# ---------------------------------------------------------------------------- #
+
+_PROMETHEUS_SAMPLE = re.compile(
+    r"^([A-Za-z_:][A-Za-z0-9_:]*)(?:\{(.*)\})?\s+"
+    r"([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|[-+]?Inf|NaN)$")
+_PROMETHEUS_LABEL = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:\\.|[^"\\])*)"')
+
+
+def parse_prometheus(metrics: str) -> list[tuple[str, dict[str, str], float]]:
+    """Parse the Prometheus text subset needed for provenance, without a new dependency."""
+    samples = []
+    for line in metrics.splitlines():
+        match = _PROMETHEUS_SAMPLE.match(line.strip())
+        if not match:
+            continue
+        name, raw_labels, raw_value = match.groups()
+        labels = {}
+        for key, raw in _PROMETHEUS_LABEL.findall(raw_labels or ""):
+            try:
+                labels[key] = json.loads(f'"{raw}"')
+            except (ValueError, json.JSONDecodeError):
+                labels[key] = raw
+        try:
+            value = float(raw_value)
+        except ValueError:
+            continue
+        samples.append((name, labels, value))
+    return samples
 
 
 # ---------------------------------------------------------------------------- #
