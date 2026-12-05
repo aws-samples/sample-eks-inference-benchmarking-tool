@@ -110,7 +110,9 @@ Complete the following tasks before you perform the steps in this runbook.
        --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
            -l app=muse-glimmer-30b-vllm-g7e-48xl-fp8kv-32k-dp8-s3-flashinfer -o jsonpath='{.items[0].metadata.name}')" \
        --out-dir docs/results \
+       --no-latency \
        --reps 3 \
+       --spread-pods \
        --dry-run
    ```
 
@@ -127,7 +129,9 @@ Complete the following tasks before you perform the steps in this runbook.
        --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
            -l app=muse-glimmer-30b-vllm-g7e-48xl-fp8kv-32k-dp8-s3-flashinfer -o jsonpath='{.items[0].metadata.name}')" \
        --out-dir docs/results \
-       --reps 3
+       --no-latency \
+       --reps 3 \
+       --spread-pods
    ```
 
 ## Latency test
