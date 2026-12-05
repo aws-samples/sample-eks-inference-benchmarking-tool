@@ -300,6 +300,72 @@ QUESTIONS = [
     "and their mitigations.",
 ]
 
+# Synthetic standards-like material for education planning workloads. These statements are not
+# copied from a jurisdiction's published standards and must be replaced when customer text exists.
+EDUCATION_UNITS = [
+    "Learners compare claims across primary and secondary sources, identify each source's "
+    "purpose and audience, and support a conclusion with relevant evidence.",
+    "Learners model proportional relationships, explain what each quantity represents, and "
+    "use the model to solve a new situation while checking whether the result is reasonable.",
+    "Learners construct an explanation from observed patterns, distinguish evidence from "
+    "inference, and revise the explanation when a new observation conflicts with it.",
+    "Learners write an argument with a clear claim, logically ordered reasons, cited evidence, "
+    "and a response to a plausible alternative interpretation.",
+    "Learners interpret a data display, describe variability and center, and explain how the "
+    "sample and collection method limit the conclusion.",
+    "Learners analyze how setting, structure, and point of view shape meaning, then compare how "
+    "two texts develop a related theme through different choices.",
+    "Learners plan and conduct a fair investigation, identify controlled variables, record "
+    "repeatable measurements, and communicate uncertainty in the findings.",
+    "Learners apply a design cycle to define criteria and constraints, compare possible "
+    "solutions, test a prototype, and justify a revision with collected evidence.",
+    "Learners use maps, timelines, and demographic evidence to explain how geography, policy, "
+    "and human decisions influence movement and settlement over time.",
+    "Learners participate in a structured discussion by building on prior contributions, asking "
+    "specific questions, and summarizing areas of agreement and unresolved evidence.",
+    "Learners translate among a verbal description, table, graph, and equation, noting what each "
+    "representation makes visible and where it can be misread.",
+    "Learners evaluate a solution using accuracy, efficiency, accessibility, and environmental "
+    "impact, then recommend an improvement that respects the stated constraints.",
+]
+
+EDUCATION_TASKS = {
+    "outline": (
+        "Create a yearly instructional skeleton for twelve units. For every unit provide a title, "
+        "essential question, standards alignment, major learning sequence, formative check, and "
+        "culminating task. Show prerequisite links and reserve explicit review weeks."
+    ),
+    "unit_deep_dive": (
+        "Create a complete six-week unit plan. Include daily learning objectives, teacher moves, "
+        "student tasks, anticipated misconceptions, checks for understanding, differentiation, "
+        "materials, homework, and scoring criteria. Map every assessment item to an objective."
+    ),
+    "year_plan": (
+        "Create a monolithic thirty-six-week plan suitable for direct implementation. Organize it "
+        "by week and day, preserve standards traceability, include assessment and reteaching "
+        "windows, list required materials, and finish with a coverage and dependency audit."
+    ),
+}
+
+EDUCATION_CONTEXTS = [
+    "The calendar has 180 instructional days, four reporting periods, six reserved assessment "
+    "days, and two flexible weeks for reteaching or weather closures.",
+    "The class includes multilingual learners at varied proficiency levels, students with reading "
+    "and executive-function accommodations, and students ready for extension work.",
+    "Available evidence includes entry tasks, observation notes, short constructed responses, "
+    "conferences, performance tasks, and a common end-of-unit assessment.",
+    "Materials must work with a classroom display, student notebooks, a shared set of print texts, "
+    "basic laboratory supplies, and intermittent device access.",
+    "Each sequence must move from teacher modeling to guided practice and independent transfer, "
+    "with a planned checkpoint before the release of responsibility.",
+    "Families receive a plain-language preview before each unit, and major projects need an "
+    "in-class completion path that does not depend on home internet access.",
+    "The plan must identify prerequisite skills, likely misconceptions, extension opportunities, "
+    "and a specific response when formative evidence shows that fewer than eighty percent are ready.",
+    "Writing, quantitative reasoning, discussion, and source evaluation should recur across the "
+    "year without replacing the discipline-specific objective of a lesson.",
+]
+
 FILE_HEADERS = [
     "# ---- src/scheduler/windows.py ----",
     "# ---- src/net/retry.go ----",
@@ -476,6 +542,34 @@ def make_rag(rng: random.Random, target_tokens: int, n: int) -> list[str]:
     return out
 
 
+def make_education(rng: random.Random, target_tokens: int, n: int,
+                   task_kind: str, cpt: float) -> list[str]:
+    """Build deterministic education-planning prompts with synthetic standards context."""
+    out = []
+    task = EDUCATION_TASKS[task_kind]
+    for i in range(n):
+        salt = f"{rng.randrange(16**6):06x}"
+        prng = random.Random(f"education::{task_kind}::{i}::{salt}")
+        lead = f"[district request {salt} | curriculum plan {i:03d}]"
+        frame = (
+            f"{lead}\n\nRole: You are a curriculum designer preparing a text-only plan for "
+            f"grade {6 + i % 4}. Use the supplied planning context and do not invent external "
+            f"requirements.\n\nPlanning context:\n\n{{body}}\n\nTask: {task}\n\n"
+            "Return complete prose and markdown tables. State assumptions, keep each objective "
+            "observable, and do not omit later sections to shorten the response."
+        )
+        budget = int(target_tokens * cpt) - len(frame.format(body=""))
+        units = [
+            f"{standard} Planning condition: {context}"
+            for standard in EDUCATION_UNITS
+            for context in EDUCATION_CONTEXTS
+        ]
+        body = _fill_to(prng, int(max(budget, 80) * 1.6), units, "\n\n")
+        body = _trim_to(_mutate_prose(body, salt, i, prng), max(budget, 80))
+        out.append(frame.format(body=body))
+    return out
+
+
 LEGACY_FIXED = [
     "Explain quantum computing in simple terms.",
     "Write a Python function to reverse a linked list.",
@@ -526,6 +620,21 @@ SPECS = [
          use_case="Large repository or multi-file context, agentic tool output.",
          rationale="Upper end of what a coding assistant sends. ~17.4k tokens of KV per "
                    "request, so concurrency is KV-bound well before the compute limit."),
+    dict(name="education_outline500_1500", input_tokens=500, output_tokens=1500, n=16,
+         kind="education", task_kind="outline", chars_per_token=4.95,
+         use_case="Yearly instructional skeleton with short standards context.",
+         rationale="Profile A for the expected first call in the chained education workflow. "
+                   "Its long answer makes decode time and end-to-end latency binding."),
+    dict(name="education_unit_deep_dive2500_2500", input_tokens=2500, output_tokens=2500, n=16,
+         kind="education", task_kind="unit_deep_dive", chars_per_token=4.95,
+         use_case="Detailed unit expansion with standards and planning context.",
+         rationale="Profile B for the expected second call in the chained education workflow. "
+                   "It combines substantial prefill with a long structured answer."),
+    dict(name="education_year_plan1000_4000", input_tokens=1000, output_tokens=4000, n=16,
+         kind="education", task_kind="year_plan", chars_per_token=4.95,
+         use_case="One-shot monolithic yearly-plan stress workload.",
+         rationale="Profile C is the optional fallback stress shape. Keep it separate from the "
+                   "chained A and B production flow when reporting capacity."),
     dict(name="legacy_corpus", input_tokens=9, output_tokens=150, n=5, kind="legacy",
          use_case="HISTORICAL ONLY. Cross-instance continuity with the g7e/g6e/p5en corpus. "
                   "Five FIXED prompts that REPEAT across requests.",
@@ -558,6 +667,9 @@ def build(spec: dict) -> dict:
         prompts = make_code(rng, spec["input_tokens"], spec["n"], multifile=True)
     elif kind == "rag":
         prompts = make_rag(rng, spec["input_tokens"], spec["n"])
+    elif kind == "education":
+        prompts = make_education(rng, spec["input_tokens"], spec["n"],
+                                 spec["task_kind"], spec["chars_per_token"])
     elif kind == "legacy":
         prompts = list(LEGACY_FIXED)
     elif kind == "legacy41":
