@@ -34,6 +34,9 @@ Result, excluding the declared duplicates below: **zero prompt pairs share more 
 | `rag_document` | 16 | 4096 | 512 | retrieved passages plus a question |
 | `coding_assistant` | 12 | 8192 | 1024 | coding chat: open files plus history |
 | `coding_repo_context` | 8 | 16384 | 1024 | large repo or multi-file context |
+| `education_outline500_1500` | 16 | 500 | 1500 | yearly instructional skeleton |
+| `education_unit_deep_dive2500_2500` | 16 | 2500 | 2500 | detailed unit expansion |
+| `education_year_plan1000_4000` | 16 | 1000 | 4000 | one-shot yearly-plan stress |
 | `legacy_corpus` | 5 | 9 | 150 | **historical only** |
 | `legacy_reasoning` | 32 | 41 | 1024 | **historical only** |
 
