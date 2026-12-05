@@ -24,6 +24,7 @@ COMMANDS = {
     "validate-manifests": "Prove K8s manifests pass correct vLLM flags",
     "verify-aiperf": "Regression checks for the aiperf adapter (local, no GPU)",
     "verify-openloop": "Regression checks for the LoadGen harness (local, no GPU)",
+    "verify-balance": "Regression checks for per-pod accounting (local, no GPU)",
     "verify-accuracy-gate": "Regression checks for the correctness gate (local, no GPU)",
     "launch": "Run the suite IN-CLUSTER over cluster DNS (required for TTFT)",
 }
@@ -136,6 +137,9 @@ def main() -> int:
     elif command == "verify-openloop":
         import verify_openloop
         return verify_openloop.main()
+    elif command == "verify-balance":
+        import verify_balance
+        return verify_balance.main()
     elif command == "verify-accuracy-gate":
         import verify_accuracy_gate
         return verify_accuracy_gate.main()
