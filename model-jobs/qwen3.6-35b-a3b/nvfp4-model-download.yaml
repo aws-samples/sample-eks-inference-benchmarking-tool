@@ -1,0 +1,108 @@
+#
+# Stages the published Qwen3.6-35B-A3B NVFP4 checkpoint from Hugging Face into S3.
+# The Job fails unless the immutable revision has three shards and 23-24 billion bytes.
+#
+# SUBSTITUTE: WEIGHTS_BUCKET, AWS_REGION, and the Pod Identity association for qwen3-6-35b-a3b-bench.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen3-6-35b-a3b-nvfp4-hf-to-s3
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 86400
+  template:
+    metadata:
+      labels:
+        app: qwen3-6-35b-a3b-nvfp4-hf-to-s3
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: qwen3-6-35b-a3b-bench
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: stager
+          image: public.ecr.aws/docker/library/python:3.12-slim
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          command: ["bash", "-c"]
+          env:
+            - name: MODEL_REPO
+              value: nvidia/Qwen3.6-35B-A3B-NVFP4
+            - name: MODEL_REVISION
+              value: 1355db6a052410cfd62085d94b58866fd0f2c3c5
+            - name: WEIGHTS_BUCKET
+              value: qwen3-6-35b-a3b-model-weights-012345678901-us-east-1
+            - name: PREFIX
+              value: qwen3.6-35b-a3b-nvfp4
+            - name: MODEL_DIR
+              value: /models/qwen3.6-35b-a3b-nvfp4
+            - name: HF_HOME
+              value: /models/.hf-cache
+            - name: HF_XET_HIGH_PERFORMANCE
+              value: "1"
+            - name: EXPECTED_SHARDS
+              value: "3"
+            - name: MIN_TOTAL_BYTES
+              value: "23000000000"
+            - name: MAX_TOTAL_BYTES
+              value: "24000000000"
+            - name: AWS_REGION
+              value: us-east-1
+            - name: HUGGING_FACE_HUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          args:
+            - |
+              set -euo pipefail
+              pip install --no-cache-dir -q "huggingface_hub==1.28.0" awscli
+              df -h /models | tail -1
+              echo "=== downloading $MODEL_REPO@$MODEL_REVISION $(date -u) ==="
+              hf download "$MODEL_REPO" --revision "$MODEL_REVISION" --local-dir "$MODEL_DIR"
+              echo "=== verifying the local checkpoint $(date -u) ==="
+              local_count=$(find "$MODEL_DIR" -maxdepth 1 -name '*.safetensors' | wc -l)
+              partials=$(find "$MODEL_DIR" -name '*.incomplete' | wc -l)
+              total_bytes=$(du -sb "$MODEL_DIR" | cut -f1)
+              echo "local shards: $local_count/$EXPECTED_SHARDS, partial files: $partials, total: ${total_bytes} bytes"
+              test -f "$MODEL_DIR/config.json" || { echo "FATAL: no config.json" >&2; exit 1; }
+              test "$local_count" -eq "$EXPECTED_SHARDS" || { echo "FATAL: expected $EXPECTED_SHARDS shards, downloaded $local_count" >&2; exit 1; }
+              test "$partials" -eq 0 || { echo "FATAL: $partials partial files remain" >&2; exit 1; }
+              test "$total_bytes" -ge "$MIN_TOTAL_BYTES" || { echo "FATAL: expected at least $MIN_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+              test "$total_bytes" -le "$MAX_TOTAL_BYTES" || { echo "FATAL: expected at most $MAX_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+              echo "=== uploading to s3://$WEIGHTS_BUCKET/$PREFIX/ $(date -u) ==="
+              aws configure set default.s3.max_concurrent_requests 64
+              aws s3 sync "$MODEL_DIR" "s3://$WEIGHTS_BUCKET/$PREFIX/" --region "$AWS_REGION" --only-show-errors --exclude ".cache/*"
+              echo "=== verifying S3 against local $(date -u) ==="
+              s3_listing=$(aws s3 ls "s3://$WEIGHTS_BUCKET/$PREFIX/" --recursive --region "$AWS_REGION")
+              s3_count=$(printf '%s\n' "$s3_listing" | awk '{print $NF}' | grep -c '\.safetensors$')
+              s3_bytes=$(printf '%s\n' "$s3_listing" | awk '{sum += $3} END {printf "%.0f\n", sum}')
+              echo "S3 shards: $s3_count, total: ${s3_bytes} bytes"
+              test "$s3_count" -eq "$EXPECTED_SHARDS" || { echo "FATAL: shard count mismatch after upload" >&2; exit 1; }
+              test "$s3_bytes" -ge "$MIN_TOTAL_BYTES" || { echo "FATAL: S3 holds fewer than $MIN_TOTAL_BYTES bytes" >&2; exit 1; }
+              test "$s3_bytes" -le "$MAX_TOTAL_BYTES" || { echo "FATAL: S3 holds more than $MAX_TOTAL_BYTES bytes" >&2; exit 1; }
+              echo "=== staged $(date -u) ==="
+          volumeMounts:
+            - name: models
+              mountPath: /models
+          resources:
+            requests:
+              cpu: "8"
+              memory: 16Gi
+              ephemeral-storage: 32Gi
+            limits:
+              cpu: "16"
+              memory: 32Gi
+              ephemeral-storage: 40Gi
+      volumes:
+        - name: models
+          emptyDir:
+            sizeLimit: 40Gi
