@@ -1,0 +1,155 @@
+# Qwen3.6-35B-A3B NVFP4 batch-offline serving with vLLM 0.34 on one g7.2xlarge: one
+# single-GPU replica, FP8 KV cache, 8k context, 32 sequences, text-only, thinking disabled,
+# tool calling, FlashInfer with XQA decode on SM120, and the Marlin W4A16 MoE backend.
+# SUBSTITUTE: WEIGHTS_BUCKET and AWS_REGION in the init container.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin
+  labels: { app: qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin }
+spec:
+  progressDeadlineSeconds: 3600
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin }
+  template:
+    metadata:
+      labels: { app: qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin }
+    spec:
+      serviceAccountName: qwen3-6-35b-a3b-bench
+      nodeSelector:
+        node.kubernetes.io/instance-type: "g7.2xlarge"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: fetch-weights
+          image: public.ecr.aws/aws-cli/aws-cli:latest
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              D=/models/qwen3.6-35b-a3b-nvfp4
+              available_gib=$(df -Pk /models | awk 'NR==2 {print int($4/1048576)}')
+              echo "model storage has ${available_gib} GiB free"
+              test "$available_gib" -ge "$MIN_FREE_GIB" || { echo "FATAL: /models is not the NVMe array" >&2; exit 1; }
+              aws configure set default.s3.max_concurrent_requests 32
+              echo "weights sync start $(date -u)"
+              aws s3 sync "s3://${WEIGHTS_BUCKET}/${WEIGHTS_PREFIX}/" "$D/" --region "${AWS_REGION}" --only-show-errors
+              shards=$(find "$D" -maxdepth 1 -name '*.safetensors' | wc -l)
+              total_bytes=$(du -sb "$D" | cut -f1)
+              echo "weights staged: ${shards} shards, ${total_bytes} bytes $(date -u)"
+              test -f "$D/config.json" || { echo "FATAL: no config.json" >&2; exit 1; }
+              test "$shards" -eq "$EXPECTED_SHARDS" || { echo "FATAL: expected $EXPECTED_SHARDS shards, got $shards" >&2; exit 1; }
+              test "$total_bytes" -ge "$MIN_TOTAL_BYTES" || { echo "FATAL: expected at least $MIN_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+              test "$total_bytes" -le "$MAX_TOTAL_BYTES" || { echo "FATAL: expected at most $MAX_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+          env:
+            - name: MIN_FREE_GIB
+              value: "100"
+            - name: EXPECTED_SHARDS
+              value: "3"
+            - name: MIN_TOTAL_BYTES
+              value: "23000000000"
+            - name: MAX_TOTAL_BYTES
+              value: "24000000000"
+            - name: WEIGHTS_BUCKET
+              value: qwen3-6-35b-a3b-model-weights-012345678901-us-east-1
+            - name: WEIGHTS_PREFIX
+              value: "qwen3.6-35b-a3b-nvfp4"
+            - name: AWS_REGION
+              value: "us-east-1"
+          volumeMounts:
+            - { name: models, mountPath: /models }
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { cpu: "4", memory: 8Gi }
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.34.0
+          command:
+            - bash
+            - -c
+            - |
+              set -euo pipefail
+              ARGS=(
+                /models/qwen3.6-35b-a3b-nvfp4
+                --served-model-name qwen3.6-35b-a3b
+                --trust-remote-code
+                --tensor-parallel-size 1
+                --quantization modelopt_fp4
+                --kv-cache-dtype fp8
+                --block-size 128
+                --moe-backend marlin
+                --attention-backend flashinfer
+                --attention-config '{"use_trtllm_attention":true}'
+                --gpu-memory-utilization 0.90
+                --max-model-len 8192
+                --max-num-seqs 32
+                --max-cudagraph-capture-size 32
+                --language-model-only
+                --async-scheduling
+                --enable-chunked-prefill
+                --reasoning-parser qwen3
+                --default-chat-template-kwargs '{"enable_thinking": false}'
+                --enable-auto-tool-choice
+                --tool-call-parser qwen3_coder
+                --no-enable-prefix-caching
+                --scheduling-policy fcfs
+                --port 8000
+              )
+              exec vllm serve "${ARGS[@]}"
+          ports:
+            - containerPort: 8000
+          env:
+            - name: INSTANCE_TYPE
+              value: "g7.2xlarge"
+            - name: BENCH_CONFIG
+              value: "nvfp4-fp8kv-8k-textonly-batch-seq32-marlin"
+            - name: HF_HOME
+              value: "/models/.hf-cache"
+            - name: VLLM_HAS_FLASHINFER_CUBIN
+              value: "1"
+            - name: VLLM_LOGGING_LEVEL
+              value: "INFO"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+              memory: 28Gi
+            requests:
+              cpu: "4"
+              memory: 16Gi
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 15
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 30
+            failureThreshold: 6
+          volumeMounts:
+            - { name: models, mountPath: /models }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          emptyDir: { sizeLimit: 40Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 16Gi }
+      terminationGracePeriodSeconds: 120
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin
+spec:
+  type: ClusterIP
+  selector: { app: qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin }
+  ports:
+    - { protocol: TCP, port: 8000, targetPort: 8000 }
