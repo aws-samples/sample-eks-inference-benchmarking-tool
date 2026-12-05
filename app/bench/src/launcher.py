@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import base64
 import io
+import json
 import re
 import subprocess
 import sys
@@ -39,6 +40,12 @@ RESULT_BLOCK = re.compile(
     re.M | re.S)
 EXIT_CODE = re.compile(r"runner exit code: (\d+)")
 
+# Suite flags that need the Service's pod endpoints, which the launcher lists with the operator's
+# kubectl credentials. The Job sets no serviceAccountName, so it runs as the namespace's default
+# ServiceAccount, which cannot list EndpointSlices or pods unless granted, and its image has no
+# kubectl.
+POD_FLAGS = ("--pod-accounting", "--spread-pods")
+
 
 # ---------------------------------------------------------------------------- #
 #                                  KUBECTL                                     #
@@ -59,6 +66,115 @@ def require_service(context: str, namespace: str, service: str) -> None:
     _, error = kubectl(context, namespace, "get", "svc", service)
     if error:
         sys.exit(f"PREFLIGHT FAIL: Service {service!r} not found in {namespace}: {error}")
+
+
+# ---------------------------------------------------------------------------- #
+#                                POD ENDPOINTS                                 #
+# ---------------------------------------------------------------------------- #
+
+def endpoint_slices(raw_json: str) -> tuple[list[dict], str]:
+    """Read the items of a `kubectl get endpointslices -o json` list, or return a reason."""
+    try:
+        items = json.loads(raw_json)["items"]
+    except (ValueError, KeyError, TypeError) as error:
+        return [], f"unreadable EndpointSlice list: {type(error).__name__}: {error}"
+    return items or [], ""
+
+
+def slice_port(item: dict) -> tuple[str, str]:
+    """Return a slice's port as text, "" when it lists none, or a reason when it lists several."""
+    ports = item.get("ports") or []
+    if len(ports) > 1:
+        name = (item.get("metadata") or {}).get("name", "unnamed")
+        return "", f"EndpointSlice {name} lists {len(ports)} ports; pod accounting needs one"
+    return (str(ports[0].get("port", "")) if ports else ""), ""
+
+
+def ready_entries(item: dict, port: str) -> list[tuple[str, str]]:
+    """Return (address, name=ip:port) for each ready endpoint in one slice."""
+    entries = []
+    for endpoint in item.get("endpoints") or []:
+        addresses = endpoint.get("addresses") or []
+        if (endpoint.get("conditions") or {}).get("ready") is not True or not addresses:
+            continue
+        name = (endpoint.get("targetRef") or {}).get("name", "")
+        host = f"[{addresses[0]}]" if ":" in addresses[0] else addresses[0]
+        entries.append((addresses[0], f"{name}={host}:{port}"))
+    return entries
+
+
+def ready_endpoints(raw_json: str) -> tuple[list[str], str]:
+    """Merge a Service's EndpointSlices into name=ip:port entries for its ready pods.
+
+    Returns (entries, "") deduped by address in slice order, or ([], reason) for an unreadable
+    list, a slice with more than one port, or no ready endpoint at all.
+    """
+    slices, problem = endpoint_slices(raw_json)
+    if problem:
+        return [], problem
+    by_address: dict[str, str] = {}
+    for item in slices:
+        port, problem = slice_port(item)
+        if problem:
+            return [], problem
+        for address, entry in ready_entries(item, port):
+            by_address.setdefault(address, entry)
+    if not by_address:
+        return [], "no ready endpoint in the Service's EndpointSlices"
+    return list(by_address.values()), ""
+
+
+def discover_endpoints(context: str, namespace: str, service: str) -> tuple[list[str], str]:
+    """List the Service's ready pod endpoints through kubectl, or return a reason."""
+    out, error = kubectl(context, namespace, "get", "endpointslices",
+                         "-l", f"kubernetes.io/service-name={service}", "-o", "json")
+    if error:
+        return [], f"kubectl get endpointslices failed: {error}"
+    return ready_endpoints(out)
+
+
+def endpoints_problem(csv: str) -> str:
+    """Return why the suite would reject this --pod-endpoints value, or ""."""
+    import pod_balance
+    try:
+        pod_balance.parse_endpoints(csv)
+    except ValueError as error:
+        return str(error)
+    return ""
+
+
+def discovered_endpoints(args: argparse.Namespace) -> str:
+    """Return the Service's ready pods as a --pod-endpoints value, exiting 1 on any problem."""
+    require_service(args.context, args.namespace, args.service)
+    entries, problem = discover_endpoints(args.context, args.namespace, args.service)
+    csv = ",".join(entries)
+    problem = problem or endpoints_problem(csv)
+    if problem:
+        sys.exit(f"PREFLIGHT FAIL: pod endpoint discovery for Service {args.service!r} in "
+                 f"{args.namespace}: {problem}")
+    return csv
+
+
+def pod_endpoint_flag(args: argparse.Namespace) -> list[str]:
+    """Return the discovered --pod-endpoints flag, or nothing in a dry run, which reads no cluster."""
+    if args.dry_run:
+        print("[dry-run] pod endpoints are resolved at launch from the Service's EndpointSlices")
+        return []
+    return ["--pod-endpoints", discovered_endpoints(args)]
+
+
+def refuse_pod_flags(requested: list[str], forwarded: list[str], capturing: bool) -> None:
+    """Exit 1, before any kubectl call, when the run cannot honour a requested pod flag."""
+    flags = " and ".join(requested)
+    if capturing:
+        sys.exit(f"{flags} cannot be used with --capture-accuracy-reference: a reference "
+                 f"capture runs accuracy.py, which takes no pod flags")
+    harness = forwarded_harness(forwarded)
+    throughput = ", ".join(sorted(name for name, protocol in config.PROTOCOLS.items()
+                                  if protocol["harness"] == "throughput"))
+    if harness != "throughput":
+        sys.exit(f"{flags} applies only to a protocol whose harness is throughput "
+                 f"({throughput}). This run's protocol runs the {harness or 'unknown'} harness.")
 
 
 # ---------------------------------------------------------------------------- #
@@ -124,6 +240,16 @@ def suite_args_string(forwarded: list[str], endpoint: str,
     return " ".join(args)
 
 
+def forwarded_harness(forwarded: list[str]) -> str | None:
+    """Resolve the forwarded --protocol value to its harness through config.PROTOCOLS, or None."""
+    if "--protocol" not in forwarded:
+        return None
+    protocol = config.PROTOCOLS.get(forwarded[forwarded.index("--protocol") + 1])
+    if not protocol:
+        return None  # the suite will reject the unknown protocol with its own message
+    return protocol["harness"]
+
+
 def extra_requirements(forwarded: list[str]) -> str:
     """Resolve the extra requirements file for the forwarded protocol's harness, or ''.
 
@@ -131,12 +257,10 @@ def extra_requirements(forwarded: list[str]) -> str:
     external tool (aiperf) gets its pinned dependencies installed in the Job without the
     Job template hardcoding them.
     """
-    if "--protocol" not in forwarded:
+    harness = forwarded_harness(forwarded)
+    if not harness:
         return ""
-    protocol = config.PROTOCOLS.get(forwarded[forwarded.index("--protocol") + 1])
-    if not protocol:
-        return ""  # the suite will reject the unknown protocol with its own message
-    return config.HARNESS_EXTRA_REQUIREMENTS.get(protocol["harness"], "")
+    return config.HARNESS_EXTRA_REQUIREMENTS.get(harness, "")
 
 
 def render_job(job_name: str, namespace: str, configmap: str, suite_args: str,
@@ -384,6 +508,9 @@ def main() -> int:
     capturing = args.capture_accuracy_reference
     user_declined_provenance = "--no-provenance" in forwarded
     pod_hint = forwarded[forwarded.index("--pod") + 1] if "--pod" in forwarded else None
+    requested = [flag for flag in POD_FLAGS if flag in forwarded]
+    if requested:
+        refuse_pod_flags(requested, forwarded, capturing)
     if capturing:
         # accuracy.py writes the reference into the repo tree, returned through the same stdout markers.
         in_job_args = [*forwarded, "--write-reference"]
@@ -391,6 +518,8 @@ def main() -> int:
     else:
         in_job_args = forwarded if user_declined_provenance \
             else [*forwarded, "--no-provenance"]
+        if requested and "--pod-endpoints" not in forwarded:
+            in_job_args = [*in_job_args, *pod_endpoint_flag(args)]
         suite_args = suite_args_string(in_job_args, endpoint)
 
     print("=== preflight ===")

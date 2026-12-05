@@ -22,8 +22,10 @@ import time
 from pathlib import Path
 
 import config
+import pod_balance
 import verify_profiles
-from stats import git_revision, shell_output, shell_result, spread_fraction, utc_stamp
+from stats import (git_revision, parse_prometheus, shell_output, shell_result, spread_fraction,
+                   utc_stamp)
 
 # Client CPU fraction above which a level may be measuring the harness, not the server.
 CLIENT_CPU_SUSPECT = config.CLIENT_CPU_SUSPECT
@@ -55,6 +57,9 @@ ROW_SHAPE = re.compile(r"^TOKEN_SHAPE\s+(.+)$")
 ROW_FILL = re.compile(r"^CONCURRENCY_FILL\s+(.+)$")
 # Parsed so a rep that lost requests is excluded rather than averaged over its survivors.
 ROW_SUCCESS = re.compile(r"^REQUEST_SUCCESS\s+(.+)$")
+# Per-pod accounting, one line per pod and one verdict per level; reported, never a table row.
+ROW_POD_LEVEL = re.compile(r"^POD_LEVEL\s+(.+)$")
+ROW_POD_BALANCE = re.compile(r"^POD_BALANCE\s+(.+)$")
 
 COLS_THROUGHPUT = ["tokens_per_sec", "req_per_sec", "p50_s", "p99_s"]
 COLS_LATENCY = ["ttft_p50_s", "ttft_p99_s", "tpot_p50_ms", "tpot_p99_ms",
@@ -141,6 +146,50 @@ def parse_success(text: str) -> dict[int, dict]:
             "server": int(to_float(fields.get("server_failures", "0"))),
         }
     return success
+
+
+def parse_pod_levels(text: str) -> dict[int, dict[str, dict]]:
+    """Extract {level: {pod: {requests, output_tokens, tokens_per_sec, aborted}}} from stdout."""
+    levels: dict[int, dict[str, dict]] = {}
+    for line in text.splitlines():
+        match = ROW_POD_LEVEL.match(line.strip())
+        if not match:
+            continue
+        fields = split_kv(match.group(1))
+        level = int(to_float(fields.get("concurrency", "-1")))
+        levels.setdefault(level, {})[fields.get("pod", "?")] = {
+            "requests": int(to_float(fields.get("requests", "0"))),
+            "output_tokens": int(to_float(fields.get("output_tokens", "0"))),
+            "tokens_per_sec": to_float(fields.get("tokens_per_sec", "0")),
+            "aborted": int(to_float(fields.get("aborted", "0"))),
+        }
+    return levels
+
+
+def parse_pod_balance(text: str) -> dict[int, dict]:
+    """Extract {level: {routing, pods, active, spreads, read_s, verdict, reason}} from stdout.
+
+    The spreads stay text, because "-" is how a level with no spread figure prints them.
+    """
+    balance: dict[int, dict] = {}
+    for line in text.splitlines():
+        match = ROW_POD_BALANCE.match(line.strip())
+        if not match:
+            continue
+        fields = split_kv(match.group(1))
+        level = int(to_float(fields.get("concurrency", "-1")))
+        balance[level] = {
+            "routing": fields.get("routing", "?"),
+            "pods": int(to_float(fields.get("pods", "0"))),
+            "expected_active": int(to_float(fields.get("expected_active", "0"))),
+            "active": int(to_float(fields.get("active", "0"))),
+            "request_spread": fields.get("request_spread", "-"),
+            "token_spread": fields.get("token_spread", "-"),
+            "read_s": to_float(fields.get("read_s", "0")),
+            "verdict": fields.get("verdict", "UNKNOWN"),
+            "reason": fields.get("reason", "-"),
+        }
+    return balance
 
 
 def degraded_levels(success: dict[int, dict]) -> list[int]:
@@ -470,11 +519,6 @@ PROVENANCE_FACTS = (
      "last"),
 )
 
-_PROMETHEUS_SAMPLE = re.compile(
-    r"^([A-Za-z_:][A-Za-z0-9_:]*)(?:\{(.*)\})?\s+"
-    r"([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|[-+]?Inf|NaN)$")
-_PROMETHEUS_LABEL = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:\\.|[^"\\])*)"')
-
 
 def reduce_matches(logs: str, pattern: str, how: str) -> str:
     """Reduce every match of one legacy log pattern to one reportable value."""
@@ -490,28 +534,6 @@ def reduce_matches(logs: str, pattern: str, how: str) -> str:
     numeric = [(float(v.rstrip("%")), v) for v in values if v.rstrip("%").replace(".", "", 1)
                .isdigit()]
     return max(numeric)[1] if numeric else values[-1]
-
-
-def parse_prometheus(metrics: str) -> list[tuple[str, dict[str, str], float]]:
-    """Parse the Prometheus text subset needed for provenance, without a new dependency."""
-    samples = []
-    for line in metrics.splitlines():
-        match = _PROMETHEUS_SAMPLE.match(line.strip())
-        if not match:
-            continue
-        name, raw_labels, raw_value = match.groups()
-        labels = {}
-        for key, raw in _PROMETHEUS_LABEL.findall(raw_labels or ""):
-            try:
-                labels[key] = json.loads(f'"{raw}"')
-            except (ValueError, json.JSONDecodeError):
-                labels[key] = raw
-        try:
-            value = float(raw_value)
-        except ValueError:
-            continue
-        samples.append((name, labels, value))
-    return samples
 
 
 def metric_info(samples: list[tuple[str, dict[str, str], float]],
@@ -909,8 +931,25 @@ def build_env(args, protocol: dict, profile: dict | None) -> dict:
         "INSTANCE_TYPE": args.instance,
         "QUANTIZATION": args.quant,
         "PYTHONUNBUFFERED": "1",
+        # Always set, so only the flags can switch pod routing or accounting on.
+        "THROUGHPUT_ROUTING": "pods" if args.spread_pods else "service",
+        "POD_ENDPOINTS": args.pod_endpoints,
     })
     return env
+
+
+def pod_accounting_runs(args, protocol: dict) -> bool:
+    """True when the run reads per-pod counters: endpoints on a throughput-harness protocol."""
+    return bool(args.pod_endpoints) and protocol["harness"] == "throughput"
+
+
+def routing_lines(args, protocol: dict) -> list[str]:
+    """The routing and pod accounting lock lines, present only when per-pod accounting runs."""
+    if not pod_accounting_runs(args, protocol):
+        return []
+    count = len(pod_balance.parse_endpoints(args.pod_endpoints))
+    routing = f"pods ({count} endpoints, workers round-robin)" if args.spread_pods else "service"
+    return [f"  routing       : {routing}", f"  pod accounting: on ({count} endpoints)"]
 
 
 def build_lock(args, protocol: dict, profile: dict | None, env: dict | None = None) -> list[str]:
@@ -930,6 +969,7 @@ def build_lock(args, protocol: dict, profile: dict | None, env: dict | None = No
         f"  server config : {args.config}",
         f"  instance      : {args.instance}",
         f"  endpoint      : {args.endpoint}",
+        *routing_lines(args, protocol),
         f"  model         : {args.model_id}",
         f"  reps          : {args.reps}",
         f"  started       : {utc_stamp('%Y-%m-%d %H:%M:%S')} UTC",
@@ -1068,6 +1108,8 @@ class RepResult:
         self.shapes: dict[int, dict] = {}
         self.fills: dict[int, dict] = {}
         self.success: dict[int, dict] = {}
+        self.pods: dict[int, dict[str, dict]] = {}
+        self.balance: dict[int, dict] = {}
         self.bodies: list[str] = []
 
     def add_body(self, header: str, body: str) -> None:
@@ -1192,6 +1234,8 @@ def sweep_per_level(protocol: dict, env: dict, rep: RepResult,
         rep.shapes.update(parse_token_shape(stdout))
         rep.fills.update(parse_fill(stdout))
         rep.success.update(parse_success(stdout))
+        rep.pods.update(parse_pod_levels(stdout))
+        rep.balance.update(parse_pod_balance(stdout))
         client_cpu.setdefault(level, []).append(cpu)
         print(f" client_cpu={cpu:.2f}{saturation_flag(cpu)}" if parsed
               else f" NO ROWS PARSED{saturation_flag(cpu)}")
@@ -1205,6 +1249,8 @@ def run_single_sweep(protocol: dict, env: dict, rep: RepResult) -> None:
     rep.shapes.update(parse_token_shape(stdout))
     rep.fills.update(parse_fill(stdout))
     rep.success.update(parse_success(stdout))
+    rep.pods.update(parse_pod_levels(stdout))
+    rep.balance.update(parse_pod_balance(stdout))
     rep.bodies.append(body)
     print(f"  levels {sorted(rep.rows) or 'NONE'}  client_cpu={cpu:.2f}")
 
@@ -1487,6 +1533,70 @@ def fill_table(harness: str, fills: dict[int, dict]) -> tuple[list[str], list[st
     return lines, warnings
 
 
+BalanceRep = tuple[dict[int, dict], dict[int, dict[str, dict]]]
+
+
+def balance_warning(harness: str, level: int, number: int, row: dict) -> str:
+    """The warning for one rep's level whose pods split the work unevenly or failed to read."""
+    where = f"  conc={fmt_level(harness, level)} rep{number}"
+    if row["verdict"] == "IMBALANCED":
+        return (f"{where} per-pod balance IMBALANCED ({row['reason']}): token spread "
+                f"{row['token_spread']}, {row['active']}/{row['expected_active']} expected pods "
+                f"active. The busiest pod set this level's end time.")
+    if row["verdict"] == "INVALID":
+        return (f"{where} per-pod accounting INVALID ({row['reason']}): no spread is reported "
+                f"for this level.")
+    return ""
+
+
+def pod_raw_lines(harness: str, levels: list[int], per_rep: list[BalanceRep]) -> list[str]:
+    """Every pod's counter deltas per level per rep, so a spread can be checked by hand."""
+    lines = ["  per-pod raw values:"]
+    for level in levels:
+        for number, (_, pods) in enumerate(per_rep, start=1):
+            for name, counts in pods.get(level, {}).items():
+                lines.append(f"  conc={fmt_level(harness, level):<6} rep{number:<3} pod={name} "
+                             f"requests={counts['requests']} "
+                             f"output_tokens={counts['output_tokens']} "
+                             f"tokens_per_sec={counts['tokens_per_sec']:.1f} "
+                             f"aborted={counts['aborted']}")
+    return lines
+
+
+def pod_balance_table(harness: str, per_rep: list[BalanceRep]) -> tuple[list[str], list[str]]:
+    """Report how each level's work split across the pods, per rep, and flag uneven or bad levels.
+
+    Reported only: a verdict here never excludes a rep. Every row starts with conc=, so no reader
+    anchored on a bare level number can take it for a table row.
+    """
+    if not any(balance for balance, _ in per_rep):
+        return [], []
+    levels = sorted({level for balance, _ in per_rep for level in balance})
+    lines = ["", "PER-POD BALANCE per level, per rep (vLLM counters read from each pod around it).",
+             "  spread     = busiest pod over least busy, among the pods expected to be active.",
+             f"  IMBALANCED = output-token spread above {config.POD_SPREAD_LIMIT}, or an expected "
+             f"pod served nothing.",
+             "  INVALID    = the per-pod counters cannot be trusted, so no spread is reported.",
+             "  read_s     = seconds the level's counter reads took, outside the measured window."]
+    warnings = []
+    for level in levels:
+        for number, (balance, _) in enumerate(per_rep, start=1):
+            row = balance.get(level)
+            if not row:
+                continue
+            lines.append(f"  conc={fmt_level(harness, level):<6} rep{number:<3} "
+                         f"routing={row['routing']} pods={row['pods']} "
+                         f"expected_active={row['expected_active']} active={row['active']} "
+                         f"request_spread={row['request_spread']} "
+                         f"token_spread={row['token_spread']} read_s={row['read_s']:.2f} "
+                         f"verdict={row['verdict']} reason={row['reason']}")
+            warning = balance_warning(harness, level, number, row)
+            if warning:
+                warnings.append(warning)
+    lines += pod_raw_lines(harness, levels, per_rep)
+    return lines + warnings, warnings
+
+
 def raw_values_table(harness: str, label: str, levels: list[int],
                      reps: list[dict[int, dict]]) -> list[str]:
     """List every rep's raw value per cell, so a median can always be checked by hand."""
@@ -1548,9 +1658,14 @@ def build_aggregate(args, protocol: dict, lock: list[str], reps: list[dict[int, 
                     latency_reps: list[dict[int, dict]] | None = None,
                     success_reps: list[dict[int, dict]] | None = None,
                     excluded: list[int] | None = None,
-                    targets: tuple[float, float] | None = None
+                    targets: tuple[float, float] | None = None,
+                    balance_reps: list[BalanceRep] | None = None
                     ) -> tuple[list[str], list[str]]:
-    """Assemble the aggregate report, returning its lines and the warnings to echo."""
+    """Assemble the aggregate report, returning its lines and the warnings to echo.
+
+    Per-pod balance warnings are returned for echoing and rendered in their own section, but stay
+    out of the VARIANCE / VALIDITY WARNINGS list, so they never decide the variance line.
+    """
     harness = protocol["harness"]
     # A protocol may re-key rows onto another axis, so it can override the column label.
     label = protocol.get("level_label", LEVEL_LABEL[harness])
@@ -1577,6 +1692,8 @@ def build_aggregate(args, protocol: dict, lock: list[str], reps: list[dict[int, 
     fill_lines, fill_warnings = fill_table(harness, fills or {})
     lines += fill_lines
     warnings += fill_warnings
+    balance_lines, balance_warnings = pod_balance_table(harness, balance_reps or [])
+    lines += balance_lines
     lines += token_shape_table(harness, shapes)
     lines += raw_values_table(harness, label, levels, reps)
     # Stacked beneath the throughput tables, as its own clearly-labelled block.
@@ -1592,7 +1709,7 @@ def build_aggregate(args, protocol: dict, lock: list[str], reps: list[dict[int, 
     else:
         lines += ["", f"variance: all cells within {MAX_SPREAD:.0%} across reps; "
                       f"client never saturated."]
-    return lines, warnings
+    return lines, warnings + balance_warnings
 
 
 # ---------------------------------------------------------------------------- #
@@ -1685,6 +1802,20 @@ def parse_args() -> argparse.Namespace:
                              "server; a faster one needs higher rates or every level passes the "
                              "SLA and the run locates no boundary. Reaches an in-cluster run, "
                              "which an exported variable does not.")
+    parser.add_argument("--pod-endpoints", default="", metavar="CSV", type=pod_endpoints_arg,
+                        help="name=ip:port,... of the pods behind the Service. On a protocol "
+                             "whose harness is throughput, each pod's vLLM counters are read "
+                             "before and after every level, outside the measured window, and "
+                             "the result gains a PER-POD BALANCE section. `eks-bench measure` "
+                             "fills this in from the Service's EndpointSlices.")
+    parser.add_argument("--pod-accounting", action="store_true",
+                        help="require per-pod accounting: refuse to run without --pod-endpoints "
+                             "or on a protocol whose harness is not throughput.")
+    parser.add_argument("--spread-pods", action="store_true",
+                        help="pin the throughput workers to the --pod-endpoints pods round-robin "
+                             "instead of going through the Service, with per-pod accounting on. "
+                             "The result file gets -podspread in its name and compares only with "
+                             "other podspread results. Needs --no-latency.")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     # Checked before the sweep, so a missing namespace cannot surface after the GPU time is spent.
@@ -1692,13 +1823,45 @@ def parse_args() -> argparse.Namespace:
         parser.error("--namespace is required to capture server provenance. Pass the namespace "
                      "the server is running in, or --no-provenance to record the result without "
                      "any evidence of NCCL transport, KV sizing or GPU topology.")
+    refuse_pod_flags(parser, args)
     return args
+
+
+def pod_endpoints_arg(value: str) -> str:
+    """Validate --pod-endpoints at parse time, keeping the CSV as given."""
+    try:
+        pod_balance.parse_endpoints(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return value
+
+
+def refuse_pod_flags(parser: argparse.ArgumentParser, args) -> None:
+    """Refuse a pod flag the run cannot honour, and note a --pod-endpoints list it will ignore."""
+    harness = config.PROTOCOLS[args.protocol]["harness"]
+    requested = " and ".join(flag for flag, on in (("--pod-accounting", args.pod_accounting),
+                                                   ("--spread-pods", args.spread_pods)) if on)
+    throughput = ", ".join(sorted(name for name, protocol in config.PROTOCOLS.items()
+                                  if protocol["harness"] == "throughput"))
+    if requested and harness != "throughput":
+        parser.error(f"{requested} applies only to a protocol whose harness is throughput "
+                     f"({throughput}). Protocol {args.protocol!r} runs the {harness} harness.")
+    if requested and not args.pod_endpoints:
+        parser.error(f"{requested} needs --pod-endpoints name=ip:port,... naming the pods behind "
+                     f"the Service. `eks-bench measure` discovers them for you.")
+    if args.spread_pods and not args.no_latency:
+        parser.error("--spread-pods needs --no-latency: the companion latency pass still goes "
+                     "through the Service, and one result file must not mix two routings.")
+    if args.pod_endpoints and harness != "throughput":
+        print(f"  --pod-endpoints ignored: protocol {args.protocol!r} runs the {harness} "
+              f"harness, which has no per-pod accounting.")
 
 
 def output_stem(args, protocol: dict, env: dict | None = None) -> str:
     """Build the result filename stem, encoding everything that identifies the measurement.
 
-    Mirrors the recipe naming, <model>-<quant>-<instance>[-<config>]-<protocol>[-<profile>], so a
+    Mirrors the recipe naming,
+    <model>-<quant>-<instance>[-<config>][-podspread]-<protocol>[-<profile>], so a
     result and the recipe that produced it share a stem and sort next to each other. This is why
     --instance takes the full instance type rather than a short tag: g7e alone once covered a
     2xlarge, a 12xlarge and a 24xlarge in the same directory.
@@ -1712,6 +1875,9 @@ def output_stem(args, protocol: dict, env: dict | None = None) -> str:
     # The config is dropped when it merely repeats the quantisation, which it usually does.
     if args.config and args.config != args.quant:
         parts.append(args.config)
+    # Before the protocol, so a <default stem>-<protocol>-*.txt glob never matches a pod-routed run.
+    if args.spread_pods:
+        parts.append("podspread")
     parts.append(args.protocol)
     if args.profile:
         parts.append(args.profile)
@@ -1833,6 +1999,7 @@ def main() -> int:
     per_rep: list[dict[int, dict]] = []
     latency_per_rep: list[dict[int, dict]] = []
     success_per_rep: list[dict[int, dict]] = []
+    balance_per_rep: list[BalanceRep] = []
     shapes: dict[int, dict] = {}
     fills: dict[int, dict] = {}
     client_cpu: dict[int, list[float]] = {}
@@ -1862,6 +2029,7 @@ def main() -> int:
                 print(body)
         per_rep.append(rep.rows)
         success_per_rep.append(rep.success)
+        balance_per_rep.append((rep.balance, rep.pods))
         degraded = degraded_levels(rep.success)
         if degraded:
             print(f"  !! rep {rep_number} EXCLUDED: levels {degraded} below "
@@ -1884,7 +2052,8 @@ def main() -> int:
     lines, warnings = build_aggregate(args, protocol, lock, good, shapes, client_cpu, fills,
                                       [rows for rows in latency_per_rep if rows],
                                       success_per_rep, excluded,
-                                      targets=latency_targets(env))
+                                      targets=latency_targets(env),
+                                      balance_reps=balance_per_rep)
     # Provenance is a section of the one results file, so a result cannot be read without it.
     lines += provenance_lines(args)
 
@@ -1894,7 +2063,18 @@ def main() -> int:
     print(f"\nresults -> {results_path}")
     for warning in warnings:
         print("WARN" + warning)
+    invalid = invalid_balance_levels(balance_per_rep)
+    if pod_accounting_runs(args, protocol) and invalid:
+        print(f"\nFAILED: per-pod accounting is INVALID at levels {invalid}. The results file "
+              f"is written, but its PER-POD BALANCE section cannot be trusted there.")
+        return 1
     return 0
+
+
+def invalid_balance_levels(per_rep: list[BalanceRep]) -> list[int]:
+    """Levels whose per-pod accounting read INVALID in any rep."""
+    return sorted({level for balance, _ in per_rep
+                   for level, row in balance.items() if row["verdict"] == "INVALID"})
 
 
 def current_kube_context() -> str | None:
