@@ -48,6 +48,16 @@ A run with per-pod accounting on (`--pod-accounting` or `--spread-pods` on `meas
 | `routing` | `service` when requests went through the Service, or `pods (<N> endpoints, workers round-robin)` under `--spread-pods`. |
 | `pod accounting` | `on (<N> endpoints)`, the number of pods whose counters were read. It has no `off` form. |
 
+A run with an image profile, such as `image_chat`, changes the lock in three places. A text run writes none of them.
+
+| Line | Means |
+|---|---|
+| `images` | In the profile block: how many images each prompt carries, their size and format, and that each image's last pixel row is stamped per request. |
+| `wire in` | Gains `(text only; image tokens in IMAGE INPUT)`, because the recorded counts cover the profile's text alone. |
+| `image probe` | After `accuracy gate`: `PASSED`, the number of distinct prompts probed, and the per-request text and image token medians the server counted. |
+
+Before rep 1, the image probe sends each distinct prompt twice with `max_tokens` 1: once with its image, and once as its text twin, the same messages without the image part. If the server rejects either request, or counts fewer than `IMAGE_MIN_TOKENS` (64) image tokens per image, the run stops with exit 1 before rep 1 and writes no file. The message gives the server's reason, the counts it saw, and the recipe settings to check: `--limit-mm-per-prompt` must allow at least the profile's image count, and the recipe must not pass `--language-model-only`.
+
 **`AGGREGATE over N/N successful reps`** — the headline table, reporting medians across reps. Closed-loop protocols sweep concurrency `[1, 8, 32, 128, 256, 512]`. `tokens_per_sec` counts **output** tokens only.
 
 **`ACHIEVED IN-FLIGHT DEPTH`** — requested concurrency against what was actually applied, time-averaged. A level that never reached its requested depth did not measure the concurrency its label states.
@@ -72,7 +82,14 @@ A run with per-pod accounting on (`--pod-accounting` or `--spread-pods` on `meas
 
 `IMBALANCED` and `INVALID` rows are repeated as warnings at the end of the section and printed as `WARN` lines. They never exclude a rep, and they stay out of `VARIANCE / VALIDITY WARNINGS`. A `per-pod raw values` list follows the rows, with each pod's `requests`, `output_tokens`, `tokens_per_sec` and `aborted` per level per rep.
 
-**`MEASURED TOKEN SHAPE`** — server-counted input sizes per level, including the chat template. This is the evidence behind `wire in`.
+**`IMAGE INPUT`** — present only for an image profile, between `PER-POD BALANCE` and `MEASURED TOKEN SHAPE`. It reports the probe's server-counted `text tokens` (the text twin, chat template included), `image tokens` (with image minus text twin) and `total tokens`, each as median, min and max, and notes that the accuracy gate scores text-only GSM8K and does not exercise the image path. Then each level has one row that starts with `conc=<level>`:
+
+| Verdict | Means |
+|---|---|
+| `ok` | The level's lowest server-counted `input_min` across the aggregated reps is at least the probe's smallest total. Open-loop levels report only a median, so `server_qps` compares `input_median` and catches only systematic drops. |
+| `IMAGE_DROPPED` | The level's input fell below the probe's smallest total, so a request reached the model without its image. The row is repeated as a warning at the end of the section and printed as a `WARN` line, outside `VARIANCE / VALIDITY WARNINGS`. The run exits 1 after writing the file. |
+
+**`MEASURED TOKEN SHAPE`** — server-counted input sizes per level, including the chat template. This is the evidence behind `wire in`. For an image profile the input also includes the image tokens, and the section says so in one extra line.
 
 **`REQUEST SUCCESS`** — per level, per rep. Below 95% success, a level is unusable. A transport failure means the client's connection dropped, as distinct from the server failing.
 
