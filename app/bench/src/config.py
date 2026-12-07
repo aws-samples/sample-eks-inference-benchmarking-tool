@@ -35,6 +35,12 @@ def env_flag(name: str, default: bool = False) -> bool:
     return os.getenv(name, "1" if default else "0").strip().lower() in ("1", "true", "yes")
 
 
+def env_optional_int(name: str) -> int | None:
+    """Read an integer variable that is off when unset or empty."""
+    value = os.getenv(name, "").strip()
+    return int(value) if value else None
+
+
 def env_int_list(name: str, default: str) -> list[int]:
     """Read a comma-separated integer list, e.g. CONCURRENCY_SWEEP=1,8,32."""
     return [int(x) for x in env_str(name, default).split(",") if x.strip()]
@@ -476,6 +482,8 @@ MAX_SPREAD = 0.10
 POD_SPREAD_LIMIT = 1.25
 # Fewest requests per expected-active pod for a level to get a balance verdict at all.
 POD_MIN_REQUESTS = 8
+# Fewest server-counted tokens per image, a 256x256 image at 32-pixel blocks, before a probe fails.
+IMAGE_MIN_TOKENS = 64
 
 
 # ---------------------------------------------------------------------------- #
@@ -539,3 +547,26 @@ REQUIRED_FLAGS = {
         "--kv-cache-dtype", "fp8", "--reasoning-parser", "--port", "8000",
     ],
 }
+
+
+# ---------------------------------------------------------------------------- #
+#                                 MOCK SERVER                                  #
+# ---------------------------------------------------------------------------- #
+
+MOCK_MODEL_ID = env_str("MOCK_MODEL_ID", "mock-model")
+MOCK_PORT = env_int("MOCK_PORT", 8199)
+MOCK_HOST = env_str("MOCK_HOST", "127.0.0.1")
+# Return HTTP 500 on every Nth request; 0 never fails.
+MOCK_FAIL_EVERY = env_int("MOCK_FAIL_EVERY", 0)
+# Service time of each request, in seconds.
+MOCK_REQUEST_S = env_float("MOCK_REQUEST_S", 0.05)
+# Requests admitted at once, like vLLM's --max-num-seqs; 0 admits all.
+MOCK_MAX_SEQS = env_int("MOCK_MAX_SEQS", 0)
+# host:port,... turns the mock into a TCP proxy that pins each connection to one backend.
+MOCK_PROXY_BACKENDS = env_str("MOCK_PROXY_BACKENDS", "")
+# Seed for the proxy's per-connection backend choice.
+MOCK_PROXY_SEED = env_int("MOCK_PROXY_SEED", 0)
+# Refuse a request carrying more images than this with HTTP 400; unset accepts any number.
+MOCK_IMAGE_LIMIT = env_optional_int("MOCK_IMAGE_LIMIT")
+# Count no image tokens after this many image requests; unset never drops them.
+MOCK_DROP_IMAGES = env_optional_int("MOCK_DROP_IMAGES")

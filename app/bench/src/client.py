@@ -1,14 +1,19 @@
 """Shared request, response-parsing and reporting logic for the benchmark harnesses, covering
 everything that knows the shape of an OpenAI-compatible vLLM response. These functions existed as
 near-identical copies in each harness, which is how a reasoning-token fix landed in one probe but
-not another and how the measured input size ended up recorded in three formats. Anything that does
-not need to know the response shape belongs in stats.py instead."""
+not another and how the measured input size ended up recorded in three formats. An image prompt
+item becomes a chat message whose content is a text part followed by one image_url part per image,
+each stamped per request. Anything that does not need to know the response shape belongs in
+stats.py instead."""
 import asyncio
+import itertools
 import json
+import uuid
 
 import aiohttp
 
 import config
+import synthetic_images
 from stats import minmax_median
 
 
@@ -60,13 +65,45 @@ def request_success_line(level: int, ok: int, total: int,
 #                               REQUEST BUILDING                               #
 # ---------------------------------------------------------------------------- #
 
-def build_request(prompt: str, max_tokens: int, stream: bool = False,
+# Per-process stamp nonces, so no two requests from any client process carry the same image.
+_STAMP_SALT = uuid.uuid4().hex[:12]
+_stamp_count = itertools.count()
+
+
+def chat_messages(prompt: str | dict) -> list[dict]:
+    """The chat messages for one prompt.
+
+    A string is one user message whose content is the string. An image prompt item is an
+    optional system message, then one user message whose content is a text part followed by
+    an image_url part per image.
+    """
+    if isinstance(prompt, str):
+        return [{"role": "user", "content": prompt}]
+    messages = [{"role": "system", "content": prompt["system"]}] if prompt.get("system") else []
+    content = [{"type": "text", "text": prompt["text"]}]
+    content += [{"type": "image_url", "image_url": {"url": uri}} for uri in prompt["images"]]
+    return messages + [{"role": "user", "content": content}]
+
+
+def _stamped(prompt: dict) -> dict:
+    """The image prompt item with each image's last pixel row replaced by a fresh stamp.
+
+    The nonce is the process salt and a running count of stamped images, so a server's
+    image caches never see the same image twice while the text and token counts stay fixed.
+    """
+    images = [synthetic_images.stamp_uri(uri, f"{_STAMP_SALT}:{next(_stamp_count)}")
+              for uri in prompt["images"]]
+    return {**prompt, "images": images}
+
+
+def build_request(prompt: str | dict, max_tokens: int, stream: bool = False,
                   base: str | None = None) -> tuple[str, dict]:
     """Return (url, JSON body) for one request, routed by config.BENCH_ENDPOINT.
 
     Both routes report usage.completion_tokens and usage.prompt_tokens, so downstream token
     accounting is identical whichever one is in use. `base` replaces config.VLLM_API_URL as the
-    API root, so a request can go straight to one pod instead of through the Service.
+    API root, so a request can go straight to one pod instead of through the Service. An image
+    prompt item raises TypeError on the completions route, which cannot carry images.
     """
     body = {
         "model": config.MODEL_ID,
@@ -79,8 +116,12 @@ def build_request(prompt: str, max_tokens: int, stream: bool = False,
         body["stream_options"] = {"include_usage": True}
     base = (config.VLLM_API_URL if base is None else base).rstrip("/")
     if config.BENCH_ENDPOINT == "completions":
+        if not isinstance(prompt, str):
+            raise TypeError("an image prompt needs BENCH_ENDPOINT=chat; "
+                            "/v1/completions cannot carry images")
         return f"{base}/completions", {"prompt": prompt, **body}
-    return f"{base}/chat/completions", {"messages": [{"role": "user", "content": prompt}], **body}
+    messages = chat_messages(prompt if isinstance(prompt, str) else _stamped(prompt))
+    return f"{base}/chat/completions", {"messages": messages, **body}
 
 
 # ---------------------------------------------------------------------------- #

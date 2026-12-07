@@ -17,6 +17,7 @@ import statistics
 import sys
 
 import config
+import image_input
 from stats import utc_stamp
 
 TOLERANCE = config.PROFILE_TOLERANCE
@@ -81,7 +82,22 @@ def load_tokenizer(model: str):
     return AutoTokenizer.from_pretrained(model, trust_remote_code=True)
 
 
-def wire_counts(tokenizer, prompts: list[str]) -> list[int] | None:
+def conversation(prompt: str | dict) -> list[dict]:
+    """The text-only chat messages for one prompt: system and user strings, never images."""
+    if isinstance(prompt, str):
+        return [{"role": "user", "content": prompt}]
+    system = [{"role": "system", "content": prompt["system"]}] if prompt.get("system") else []
+    return system + [{"role": "user", "content": prompt["text"]}]
+
+
+def prompt_text(prompt: str | dict) -> str:
+    """The raw text of one prompt: the string itself, or an image item's system and user text."""
+    if isinstance(prompt, str):
+        return prompt
+    return "\n\n".join(part for part in (prompt.get("system"), prompt["text"]) if part)
+
+
+def wire_counts(tokenizer, conversations: list[list[dict]]) -> list[int] | None:
     """Token counts as the SERVER will see them, with the chat template applied.
 
     Every protocol drives BENCH_ENDPOINT=chat, so the model never receives the raw prompt: it
@@ -95,13 +111,13 @@ def wire_counts(tokenizer, prompts: list[str]) -> list[int] | None:
     if not getattr(tokenizer, "chat_template", None):
         return None
     try:
-        return sorted(len(_template_ids(tokenizer, prompt)) for prompt in prompts)
+        return sorted(len(_template_ids(tokenizer, messages)) for messages in conversations)
     except Exception as exc:
         print(f"  warning: chat template failed, wire counts unavailable: {exc}")
         return None
 
 
-def _template_ids(tokenizer, prompt: str) -> list[int]:
+def _template_ids(tokenizer, messages: list[dict]) -> list[int]:
     """Return the token ids for one templated prompt, across transformers return shapes.
 
     transformers 5.x returns a BatchEncoding from apply_chat_template(tokenize=True), so
@@ -109,8 +125,7 @@ def _template_ids(tokenizer, prompt: str) -> list[int]:
     every profile as a 2-token wire size. Unwrapping input_ids, and flattening the batch
     dimension when present, is what makes the count a token count.
     """
-    out = tokenizer.apply_chat_template([{"role": "user", "content": prompt}],
-                                        tokenize=True, add_generation_prompt=True)
+    out = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=True)
     ids = out["input_ids"] if hasattr(out, "keys") else out
     # A batched call returns [[...]]; a single call returns [...].
     if ids and isinstance(ids[0], (list, tuple)):
@@ -124,9 +139,10 @@ def measure_profile(tokenizer, doc: dict) -> dict:
     Two numbers because a run legitimately involves two: the profile pins raw text and is
     model-agnostic, while the server counts that text plus its own chat template. Recording
     both, with the overhead between them stated, is what stops a reader having to reconcile a
-    9 against a 21 and guess which one is wrong.
+    9 against a 21 and guess which one is wrong. An image profile's counts cover its text
+    alone and carry images_excluded, because the server counts the image tokens itself.
     """
-    raw = sorted(len(tokenizer.encode(prompt)) for prompt in doc["prompts"])
+    raw = sorted(len(tokenizer.encode(prompt_text(prompt))) for prompt in doc["prompts"])
     raw_median = int(statistics.median(raw))
     target = doc["target_input_tokens"]
     measured = {
@@ -138,7 +154,9 @@ def measure_profile(tokenizer, doc: dict) -> dict:
         "nominal_target": target,
         "error_fraction": round((raw_median - target) / target, 4),
     }
-    wire = wire_counts(tokenizer, doc["prompts"])
+    if image_input.has_images(doc):
+        measured["images_excluded"] = True
+    wire = wire_counts(tokenizer, [conversation(prompt) for prompt in doc["prompts"]])
     if wire is None:
         measured["wire_median"] = None
         measured["chat_template_overhead"] = None

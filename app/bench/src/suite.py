@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 import config
+import image_input
 import pod_balance
 import verify_profiles
 from stats import (git_revision, parse_prometheus, shell_output, shell_result, spread_fraction,
@@ -1027,14 +1028,17 @@ def profile_lines(profile: dict | None, wire_size: str = "", raw_size: str = "")
         return ["  prompt profile: NONE (generated prompts; input size is implicit — "
                 "prefer --profile for anything published)"]
     duplicates = len(profile.get("intentional_duplicate_indices", []))
+    images = image_input.has_images(profile)
     lines = [
         f"  prompt profile: {profile['name']}  "
         f"(app/bench/data/prompt_profiles/{profile['name']}.json)",
         f"      prompts   : {profile['prompt_count']} pinned, "
         f"{profile['distinct_prompt_count']} distinct, {duplicates} declared duplicates",
+        *([f"      images    : {image_input.image_phrase(profile, 'prompt')}"] if images else []),
         f"      raw in    : {raw_size}  "
         f"(prompt text only; NOT what the server counts)",
-        f"      wire in   : {wire_size or 'not resolved'}",
+        f"      wire in   : {wire_size or 'not resolved'}"
+        + ("  (text only; image tokens in IMAGE INPUT)" if images else ""),
         f"      output cap: {profile['output_tokens']} tok  (from the profile, "
         f"overriding the protocol)",
     ]
@@ -1419,7 +1423,7 @@ def targets_section(levels: list[int], reps: list[dict[int, dict]],
     return lines, warnings
 
 
-def token_shape_table(harness: str, shapes: dict[int, dict]) -> list[str]:
+def token_shape_table(harness: str, shapes: dict[int, dict], images: bool = False) -> list[str]:
     """Report the server-counted input size behind each level's figures."""
     if not shapes:
         return []
@@ -1427,6 +1431,8 @@ def token_shape_table(harness: str, shapes: dict[int, dict]) -> list[str]:
              "  tokens/sec elsewhere in this file counts OUTPUT tokens only. These are",
              "  the INPUT sizes that produced those figures.",
              "  Input INCLUDES the chat template, because that is what the server received.",
+             *(["  Input INCLUDES image tokens too; IMAGE INPUT splits text from image."]
+               if images else []),
              "  A profile's target_input_tokens counts the prompt text alone and reads lower;",
              "  docs/prompt_tokens/<model>.json records raw, wire and the overhead between.",
              f"  {'level':>8} {'input median':>13} {'input min':>10} {'input max':>10} "
@@ -1659,7 +1665,8 @@ def build_aggregate(args, protocol: dict, lock: list[str], reps: list[dict[int, 
                     success_reps: list[dict[int, dict]] | None = None,
                     excluded: list[int] | None = None,
                     targets: tuple[float, float] | None = None,
-                    balance_reps: list[BalanceRep] | None = None
+                    balance_reps: list[BalanceRep] | None = None,
+                    image_lines: list[str] | None = None
                     ) -> tuple[list[str], list[str]]:
     """Assemble the aggregate report, returning its lines and the warnings to echo.
 
@@ -1694,7 +1701,8 @@ def build_aggregate(args, protocol: dict, lock: list[str], reps: list[dict[int, 
     warnings += fill_warnings
     balance_lines, balance_warnings = pod_balance_table(harness, balance_reps or [])
     lines += balance_lines
-    lines += token_shape_table(harness, shapes)
+    lines += image_lines or []
+    lines += token_shape_table(harness, shapes, images=bool(image_lines))
     lines += raw_values_table(harness, label, levels, reps)
     # Stacked beneath the throughput tables, as its own clearly-labelled block.
     latency_lines, latency_warnings = latency_companion_table(latency_reps or [])
@@ -1824,6 +1832,7 @@ def parse_args() -> argparse.Namespace:
                      "the server is running in, or --no-provenance to record the result without "
                      "any evidence of NCCL transport, KV sizing or GPU topology.")
     refuse_pod_flags(parser, args)
+    refuse_image_profile(parser, args)
     return args
 
 
@@ -1855,6 +1864,15 @@ def refuse_pod_flags(parser: argparse.ArgumentParser, args) -> None:
     if args.pod_endpoints and harness != "throughput":
         print(f"  --pod-endpoints ignored: protocol {args.protocol!r} runs the {harness} "
               f"harness, which has no per-pod accounting.")
+
+
+def refuse_image_profile(parser: argparse.ArgumentParser, args) -> None:
+    """Refuse an image profile on a protocol whose AIPerf harness sends text only."""
+    protocol = config.PROTOCOLS[args.protocol]
+    name = resolve_profile(args, protocol)
+    doc = load_profile_doc(name)
+    if doc and image_input.has_images(doc) and protocol["harness"] in image_input.AIPERF_HARNESSES:
+        parser.error(image_input.aiperf_refusal(name))
 
 
 def output_stem(args, protocol: dict, env: dict | None = None) -> str:
@@ -1948,6 +1966,37 @@ def run_accuracy_gate(args) -> str:
     return accuracy_gate(args.endpoint, args.model_id, args.model_tag, args.config)
 
 
+def run_image_probe(args, profile: dict | None) -> dict | None:
+    """Probe the server's image input before rep 1, exiting when it refuses or drops images.
+
+    Returns the probe summary, or None for a text profile, which sends no probe at all.
+    """
+    if not profile or not image_input.has_images(profile):
+        return None
+    results, problems = image_input.probe_profile(args.endpoint, args.model_id, profile)
+    problems = problems or image_input.check_image_tokens(
+        results, image_input.image_spec(profile)["per_prompt"])
+    if problems:
+        sys.exit("\nABORTED: image probe failed. No measurement was taken.\n"
+                 + "\n".join(problems) + "\n" + image_input.limit_hint(profile))
+    summary = image_input.probe_summary(results)
+    print(f"  image probe OK: {summary['prompts']} prompts, per request text "
+          f"{summary['text']['median']}, image {summary['image']['median']} tok median")
+    return summary
+
+
+def image_report(protocol: dict, profile: dict | None, summary: dict | None,
+                 shapes: list[dict[int, dict]], reps: list[dict[int, dict]]
+                 ) -> tuple[list[str], list[str], list[str]]:
+    """The IMAGE INPUT section, its warnings, and the levels that lost an image."""
+    if summary is None:
+        return [], [], []
+    verdicts = image_input.level_verdicts(protocol["harness"], shapes, reps, summary)
+    lines, warnings = image_input.image_input_lines(profile, summary, verdicts)
+    dropped = [v["level"] for v in verdicts if v["verdict"] == image_input.DROPPED]
+    return lines, warnings, dropped
+
+
 def main() -> int:
     """Run the selected protocol for the requested number of reps and write the results."""
     args = parse_args()
@@ -1976,6 +2025,10 @@ def main() -> int:
     want_latency = protocol["harness"] == "throughput" and not args.no_latency
 
     if args.dry_run:
+        if profile and image_input.has_images(profile):
+            distinct = profile["distinct_prompt_count"]
+            print(f"[dry-run] image probe sends each of {distinct} distinct prompts with and "
+                  f"without its image before rep 1")
         print(f"[dry-run] would write {out_dir}/{stem}.txt")
         print(f"[dry-run] command: python3 -u {config.HARNESS_PATHS[protocol['harness']]}")
         if want_latency:
@@ -1993,6 +2046,9 @@ def main() -> int:
     preflight(args.endpoint, args.model_id)
     # Recorded in every rep file, so an unverified run stays identifiable after the fact.
     lock.append(f"  accuracy gate : {run_accuracy_gate(args)}")
+    image_summary = run_image_probe(args, profile)
+    if image_summary:
+        lock.append(image_input.probe_lock_line(image_summary))
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2000,6 +2056,7 @@ def main() -> int:
     latency_per_rep: list[dict[int, dict]] = []
     success_per_rep: list[dict[int, dict]] = []
     balance_per_rep: list[BalanceRep] = []
+    shapes_per_rep: list[dict[int, dict]] = []
     shapes: dict[int, dict] = {}
     fills: dict[int, dict] = {}
     client_cpu: dict[int, list[float]] = {}
@@ -2028,6 +2085,7 @@ def main() -> int:
             for body in rep.bodies:
                 print(body)
         per_rep.append(rep.rows)
+        shapes_per_rep.append(rep.shapes)
         success_per_rep.append(rep.success)
         balance_per_rep.append((rep.balance, rep.pods))
         degraded = degraded_levels(rep.success)
@@ -2049,11 +2107,16 @@ def main() -> int:
               f"({len(excluded)} excluded for request failures). Nothing aggregated.")
         return 1
 
+    good_shapes = [shapes_per_rep[n - 1] for n, rows in enumerate(per_rep, start=1)
+                   if rows and n not in excluded]
+    image_lines, image_warnings, dropped = image_report(protocol, profile, image_summary,
+                                                        good_shapes, good)
     lines, warnings = build_aggregate(args, protocol, lock, good, shapes, client_cpu, fills,
                                       [rows for rows in latency_per_rep if rows],
                                       success_per_rep, excluded,
                                       targets=latency_targets(env),
-                                      balance_reps=balance_per_rep)
+                                      balance_reps=balance_per_rep,
+                                      image_lines=image_lines)
     # Provenance is a section of the one results file, so a result cannot be read without it.
     lines += provenance_lines(args)
 
@@ -2061,12 +2124,16 @@ def main() -> int:
     preserve_existing(results_path)
     results_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\nresults -> {results_path}")
-    for warning in warnings:
+    for warning in warnings + image_warnings:
         print("WARN" + warning)
     invalid = invalid_balance_levels(balance_per_rep)
     if pod_accounting_runs(args, protocol) and invalid:
         print(f"\nFAILED: per-pod accounting is INVALID at levels {invalid}. The results file "
               f"is written, but its PER-POD BALANCE section cannot be trusted there.")
+        return 1
+    if dropped:
+        print(f"\nFAILED: images were dropped at levels [{', '.join(dropped)}]. The results "
+              f"file is written, but those levels measured requests without their images.")
         return 1
     return 0
 

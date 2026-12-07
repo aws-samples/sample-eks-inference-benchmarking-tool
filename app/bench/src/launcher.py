@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 import config
+import image_input
 import verify_profiles
 from stats import shell_result, utc_stamp
 
@@ -175,6 +176,18 @@ def refuse_pod_flags(requested: list[str], forwarded: list[str], capturing: bool
     if harness != "throughput":
         sys.exit(f"{flags} applies only to a protocol whose harness is throughput "
                  f"({throughput}). This run's protocol runs the {harness or 'unknown'} harness.")
+
+
+def refuse_image_profile(forwarded: list[str]) -> None:
+    """Exit 1, before any kubectl call, when an image profile meets an AIPerf protocol."""
+    if "--profile" not in forwarded:
+        return
+    name = forwarded[forwarded.index("--profile") + 1]
+    path = config.PROMPT_PROFILE_DIR / f"{name}.json"
+    if not path.exists() or forwarded_harness(forwarded) not in image_input.AIPERF_HARNESSES:
+        return
+    if image_input.has_images(json.loads(path.read_text())):
+        sys.exit(image_input.aiperf_refusal(name))
 
 
 # ---------------------------------------------------------------------------- #
@@ -511,6 +524,7 @@ def main() -> int:
     requested = [flag for flag in POD_FLAGS if flag in forwarded]
     if requested:
         refuse_pod_flags(requested, forwarded, capturing)
+    refuse_image_profile(forwarded)
     if capturing:
         # accuracy.py writes the reference into the repo tree, returned through the same stdout markers.
         in_job_args = [*forwarded, "--write-reference"]

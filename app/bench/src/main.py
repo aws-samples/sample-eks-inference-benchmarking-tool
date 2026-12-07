@@ -25,6 +25,7 @@ COMMANDS = {
     "verify-aiperf": "Regression checks for the aiperf adapter (local, no GPU)",
     "verify-openloop": "Regression checks for the LoadGen harness (local, no GPU)",
     "verify-balance": "Regression checks for per-pod accounting (local, no GPU)",
+    "verify-images": "Regression checks for image prompts (local, no GPU)",
     "verify-accuracy-gate": "Regression checks for the correctness gate (local, no GPU)",
     "launch": "Run the suite IN-CLUSTER over cluster DNS (required for TTFT)",
 }
@@ -63,9 +64,11 @@ def apply_profile(name: str) -> None:
     os.environ.pop("PROMPT_TOKENS", None)
     importlib.reload(config)
 
+    import image_input
+    images = f", {image_input.describe_images(doc)}" if image_input.has_images(doc) else ""
     print(f"profile: {name} ({doc['prompt_count']} pinned prompts, "
           f"nominal input {doc['target_input_tokens']} tok, "
-          f"output cap {doc['output_tokens']} tok)")
+          f"output cap {doc['output_tokens']} tok{images})")
 
 
 def parse_harness_flags() -> None:
@@ -140,6 +143,9 @@ def main() -> int:
     elif command == "verify-balance":
         import verify_balance
         return verify_balance.main()
+    elif command == "verify-images":
+        import verify_images
+        return verify_images.main()
     elif command == "verify-accuracy-gate":
         import verify_accuracy_gate
         return verify_accuracy_gate.main()
