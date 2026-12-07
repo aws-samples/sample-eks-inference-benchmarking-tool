@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import image_input
 import workload
 
 
@@ -27,6 +28,8 @@ def profile_to_jsonl(profile_name: str, num_requests: int, output_cap: int,
         raise ValueError(f"output_cap must be positive, got {output_cap}: without a "
                          "per-line output_length aiperf sends no token cap at all")
     profile = workload.load_profile(profile_name)
+    if image_input.has_images(profile):
+        raise ValueError(image_input.aiperf_refusal(profile_name))
     pool = profile["prompts"]
     if not pool:
         raise ValueError(f"profile {profile_name!r} has no prompts")

@@ -19,7 +19,7 @@ import aiohttp
 import config
 import client
 from stats import median
-from workload import build_prompts, describe_workload
+from workload import Prompt, build_prompts, describe_workload
 
 try:
     import mlperf_loadgen as lg
@@ -100,7 +100,7 @@ class BackgroundLoop:
 class SystemUnderTest:
     """Bridges LoadGen's callbacks to streaming HTTP requests against the served model."""
 
-    def __init__(self, prompts: list[str]) -> None:
+    def __init__(self, prompts: list[Prompt]) -> None:
         """Hold the sample pool and the counters reported at the end of the run."""
         self.prompts = prompts
         self.runtime = BackgroundLoop()
@@ -120,7 +120,7 @@ class SystemUnderTest:
         self._buffer = array.array("B", b"\x00")
         self._buffer_info = self._buffer.buffer_info()
 
-    async def warm_request(self, prompt: str) -> None:
+    async def warm_request(self, prompt: Prompt) -> None:
         """Issue one request outside LoadGen, for warmup only.
 
         Goes through the same session and the same streaming path as a measured arrival —
@@ -153,7 +153,7 @@ class SystemUnderTest:
         """Tear down the background loop once the test is over."""
         self.runtime.shutdown()
 
-    async def _handle(self, query_id: int, prompt: str) -> None:
+    async def _handle(self, query_id: int, prompt: Prompt) -> None:
         """Stream one arrival, reporting first-token and completion timings to LoadGen."""
         if self.aborted:
             # Counted as a failure, not skipped, so the level fails the success floor rather than looking partial.

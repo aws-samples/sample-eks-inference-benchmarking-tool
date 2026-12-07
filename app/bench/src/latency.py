@@ -13,7 +13,7 @@ import aiohttp
 import config
 import client
 from stats import percentile
-from workload import build_prompts, describe_workload
+from workload import Prompt, build_prompts, describe_workload
 
 TITLE = "vLLM Latency Probe (streaming: TTFT / TPOT / ITL)"
 
@@ -22,7 +22,7 @@ TITLE = "vLLM Latency Probe (streaming: TTFT / TPOT / ITL)"
 #                                 REQUEST PATH                                 #
 # ---------------------------------------------------------------------------- #
 
-async def stream_once(session, prompt: str) -> dict | None:
+async def stream_once(session, prompt: Prompt) -> dict | None:
     """Stream one request and return its per-request latency metrics, or None on failure."""
     url, payload = client.build_request(prompt, config.LATENCY_MAX_TOKENS, stream=True)
     start = time.perf_counter()

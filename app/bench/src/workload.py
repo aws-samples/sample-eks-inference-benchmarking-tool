@@ -11,6 +11,10 @@ import random
 import uuid
 
 import config
+import image_input
+
+# A pinned prompt is a string, or an image prompt item {"system", "text", "images"}.
+Prompt = str | dict
 
 # The original fixed set, retained for PROMPT_MODE=legacy reproducibility only.
 LEGACY_PROMPTS = [
@@ -74,6 +78,12 @@ def load_profile(name: str | None = None) -> dict | None:
     doc = json.loads(path.read_text())
     if not doc.get("prompts"):
         raise ValueError(f"prompt profile {name!r} contains no prompts")
+    problems = image_input.profile_problems(doc)
+    if problems:
+        raise ValueError(f"prompt profile {name!r} is malformed: " + "; ".join(problems))
+    endpoint = image_input.endpoint_problem(doc, config.BENCH_ENDPOINT)
+    if endpoint:
+        raise ValueError(endpoint)
     return doc
 
 
@@ -127,7 +137,7 @@ def resolve_generation(mode: str | None, target_tokens: int | None, seed: int | 
 # ---------------------------------------------------------------------------- #
 
 def build_prompts(num_requests: int, mode: str | None = None,
-                  target_tokens: int | None = None, seed: int | None = None) -> list[str]:
+                  target_tokens: int | None = None, seed: int | None = None) -> list[Prompt]:
     """Return num_requests prompts as a list, for harnesses that need them up front.
 
     A profile takes precedence over every generated mode and is cycled in file order, so a run
@@ -202,7 +212,8 @@ def describe_profile(profile: dict) -> str:
         warning = "  [LEGACY SHAPE — historical continuity only, not representative]"
     if profile.get("fixed_prompt_set"):
         warning += "  [fixed prompt set: repeats, so invalid as throughput if caching is on]"
+    images = f", {image_input.describe_images(profile)}" if image_input.has_images(profile) else ""
     return (f"profile {profile['name']}, {profile['prompt_count']} pinned prompts "
             f"({profile['distinct_prompt_count']} distinct, {duplicates} declared duplicates), "
             f"nominal input {profile['target_input_tokens']} tok, "
-            f"output cap {profile['output_tokens']}{warning}")
+            f"output cap {profile['output_tokens']}{images}{warning}")

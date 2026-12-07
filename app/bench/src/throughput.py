@@ -26,7 +26,7 @@ import config
 import client
 import pod_balance
 from stats import percentile
-from workload import describe_workload, prompt_stream
+from workload import Prompt, describe_workload, prompt_stream
 
 TITLE = "vLLM Benchmark (throughput, non-streaming)"
 ROUTINGS = ("service", "pods")
@@ -39,7 +39,7 @@ Route = tuple[aiohttp.ClientSession, str | None]
 #                                 REQUEST PATH                                 #
 # ---------------------------------------------------------------------------- #
 
-async def request_once(session, prompt: str, base: str | None = None):
+async def request_once(session, prompt: Prompt, base: str | None = None):
     """Send one non-streaming request, to `base` when given, otherwise to config.VLLM_API_URL.
 
     Returns (latency_seconds, parsed_body, failure_kind). On success failure_kind is None; on

@@ -8,6 +8,8 @@ Each JSON (schema prompt-profile-tokens/v2) carries the model id, capture time, 
 | **wire** | The same text with that model's chat template applied. This is what the server receives and reports as `usage.prompt_tokens`. |
 | **chat_template_overhead** | The gap between raw and wire. |
 
+An image profile's entry counts its text only, the system and user text with no image, and carries `"images_excluded": true`. The server counts the image tokens itself, and the result's `IMAGE INPUT` section reports them.
+
 ## How a run uses them
 
 Follow the runbook to pass `--tokenizer <repo-id>` to `measure` or `measure-local` and the protocol lock resolves both sizes from the matching file:
