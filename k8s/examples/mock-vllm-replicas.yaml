@@ -1,7 +1,8 @@
 #
 # Eight mock vLLM replicas behind one ClusterIP Service, for rehearsing a multi-replica benchmark on a CPU node before spending GPU time.
 # Create the ConfigMap that carries the mock server first, in the same namespace:
-#   kubectl create configmap mock-vllm-server --from-file=mock_server.py=app/bench/src/mock_server.py
+#   kubectl create configmap mock-vllm-server --from-file=mock_server.py=app/bench/src/mock_server.py \
+#     --from-file=config.py=app/bench/src/config.py
 # Then run eks-bench measure with --service mock-vllm --model-id mock-model, and delete the namespace afterwards.
 #
 # SUBSTITUTE: the `workload: cpu` nodeSelector, if your CPU NodePool labels its nodes differently.
@@ -25,7 +26,7 @@ spec:
           image: python:3.12
           command: ["bash", "-c"]
           args:
-            - pip install -q --no-cache-dir aiohttp==3.14.5 && exec python3 -u /app/mock_server.py
+            - pip install -q --no-cache-dir aiohttp==3.14.5 && exec python3 -u /app/bench/src/mock_server.py
           env:
             - { name: MOCK_HOST, value: "0.0.0.0" }
             - { name: MOCK_PORT, value: "8000" }
@@ -41,7 +42,8 @@ spec:
             requests: { cpu: "2", memory: 256Mi }
             limits: { cpu: "2", memory: 512Mi }
           volumeMounts:
-            - { name: server, mountPath: /app }
+            # The repo's own layout, because config.py derives the repo root three directories above itself.
+            - { name: server, mountPath: /app/bench/src }
       volumes:
         - name: server
           configMap: { name: mock-vllm-server }

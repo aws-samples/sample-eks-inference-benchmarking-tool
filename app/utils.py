@@ -160,6 +160,10 @@ COMMAND_TREE: dict[str, Leaf] = {
         "selftest-balance", "verify-balance",
         "Regression checks for per-pod accounting, fully local",
     ),
+    "selftest-images": Leaf(
+        "selftest-images", "verify-images",
+        "Regression checks for image prompts, against a local mock",
+    ),
     "selftest-accuracy-gate": Leaf(
         "selftest-accuracy-gate", "verify-accuracy-gate",
         "Regression checks for the correctness gate, fully local",
