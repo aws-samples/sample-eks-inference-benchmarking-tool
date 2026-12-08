@@ -16,6 +16,7 @@ time, and MOCK_MAX_SEQS (0, no cap) admits that many requests at once, like vLLM
 MOCK_IMAGE_LIMIT=N refuses a request carrying more than N images with HTTP 400 in vLLM's error
 shape, so N=0 stands in for --language-model-only, and MOCK_DROP_IMAGES=K counts no image tokens
 after the first K image requests, so K=0 drops every image the way a server ignoring them would.
+MOCK_MAX_MODEL_LEN=N adds max_model_len N to the /v1/models card, which otherwise carries none.
 MOCK_PROXY_BACKENDS=host:port,... runs a TCP proxy instead of a server: each new connection goes
 to one backend picked by random.Random(MOCK_PROXY_SEED) for its whole life, the way kube-proxy's
 iptables mode routes a ClusterIP Service."""
@@ -45,6 +46,7 @@ PROXY_BACKENDS = config.MOCK_PROXY_BACKENDS
 PROXY_SEED = config.MOCK_PROXY_SEED
 IMAGE_LIMIT = config.MOCK_IMAGE_LIMIT
 DROP_IMAGES = config.MOCK_DROP_IMAGES
+MAX_MODEL_LEN = config.MOCK_MAX_MODEL_LEN
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # One image token per 32x32 pixel block, plus the vision start and end markers.
@@ -204,8 +206,10 @@ async def metrics(_request):
 
 
 async def models(_request):
-    return web.json_response({"object": "list", "data": [
-        {"id": MODEL_ID, "object": "model", "created": 0, "owned_by": "mock"}]})
+    card = {"id": MODEL_ID, "object": "model", "created": 0, "owned_by": "mock"}
+    if MAX_MODEL_LEN is not None:
+        card["max_model_len"] = MAX_MODEL_LEN
+    return web.json_response({"object": "list", "data": [card]})
 
 
 async def _stream_chat(request, body: dict, ptok: int, ctok: int) -> web.StreamResponse:
