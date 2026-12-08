@@ -39,21 +39,22 @@ Result, excluding the declared duplicates below: **zero prompt pairs share more 
 | `education_year_plan1000_4000` | 16 | 1000 | 4000 | one-shot yearly-plan stress |
 | `legacy_corpus` | 5 | 9 | 150 | **historical only** |
 | `legacy_reasoning` | 32 | 41 | 1024 | **historical only** |
-| `image_chat` | 16 | 5556 | 512 | image-plus-text chat: guidelines, a message with one 512x384 image, its context and a task |
 
 Pool size falls as prompts grow, so any single profile stays small enough for the in-cluster launcher to ship it inside a ConfigMap alongside the harness.
 
-## The image profile
+## Images on a text profile
 
-`image_chat` uses schema `prompt-profile/v3`. It keeps every v2 field and adds an `images` object before `prompts`, with `per_prompt`, `width`, `height`, `format`, `source`, `stamp` and `note`. Each prompt is an object, `{"system": ..., "text": ..., "images": [...]}`, and each image is a `data:image/png;base64,` URI. The harness sends it to `/v1/chat/completions` as a system message, then a user message whose content is a text part followed by one `image_url` part per image. The completions endpoint cannot carry images, and the AIPerf protocols refuse an image profile.
+`--images N --image-size WxH` adds N synthetic images to every prompt of a text profile, for example `--profile rag_document --images 1`. It is the only way to send images: committed profiles are text, and a profile file that carries images is refused at load. The size defaults to 512x384. Nothing is stored: when the profile loads, each prompt string becomes `{"text": ..., "images": [...]}` in schema `prompt-profile/v3`, so the request to `/v1/chat/completions` is one user message of the text followed by N `image_url` parts. The completions endpoint cannot carry images.
 
-The profile's text and images are synthetic and contain no third-party content. `app/bench/src/build_profiles.py` writes the text from its own building blocks, which name no real brand, product or person. `app/bench/src/synthetic_images.py` renders each 512x384 PNG from a fixed seed with the Python standard library. Regenerate and verify it with the `build-prompts` commands under Tooling.
+The images are synthetic and contain no third-party content. `app/bench/src/synthetic_images.py` renders each PNG with the Python standard library from the seed `images-flag::<first 16 hex digits of sha256(prompt text)>::<image index>`. The same prompt therefore gets the same pixels on every run and in every rep, and a declared duplicate stays an exact duplicate.
 
 Only the pixel dimensions set the vision cost. The vision encoder's work and the image token count depend on the size, not on what the image shows, so a flat synthetic image costs the GPU what a photo of the same size would.
 
 The client replaces each image's last pixel row per request. vLLM's encoder cache shares the output for an identical image across requests, even with prefix caching off, so without the stamp a 16-prompt pool would run the vision encoder about 16 times per level and understate its cost. The text, the image size and every other row stay the same, so the token count does not change.
 
 `target_input_tokens` counts text only. The server counts the image tokens, about 194 for one 512x384 image on a model with 16-pixel patches merged 2x2, and each result's `IMAGE INPUT` section reports the server's own count.
+
+The result filename gains `img<N>x<W>x<H>` before the protocol, for example `...-img1x512x384-corpus-rag_document.txt`, and the lock's `images` line names the setting. A text run of the same profile keeps its filename and lock unchanged. The flag is refused on generated prompts and on the AIPerf protocols.
 
 ## The two legacy profiles
 
