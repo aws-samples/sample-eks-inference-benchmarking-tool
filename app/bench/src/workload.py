@@ -13,7 +13,7 @@ import uuid
 import config
 import image_input
 
-# A pinned prompt is a string, or an image prompt item {"system", "text", "images"}.
+# A pinned prompt is a string, or an image prompt item {"text", "images"} from with_images.
 Prompt = str | dict
 
 # The original fixed set, retained for PROMPT_MODE=legacy reproducibility only.
@@ -78,13 +78,24 @@ def load_profile(name: str | None = None) -> dict | None:
     doc = json.loads(path.read_text())
     if not doc.get("prompts"):
         raise ValueError(f"prompt profile {name!r} contains no prompts")
-    problems = image_input.profile_problems(doc)
-    if problems:
-        raise ValueError(f"prompt profile {name!r} is malformed: " + "; ".join(problems))
+    doc = _flag_images(doc)
     endpoint = image_input.endpoint_problem(doc, config.BENCH_ENDPOINT)
     if endpoint:
         raise ValueError(endpoint)
     return doc
+
+
+def _flag_images(doc: dict) -> dict:
+    """The committed text profile with PROMPT_IMAGES's images added, or unchanged when unset.
+
+    Raises ValueError for a committed profile that already carries images.
+    """
+    committed = image_input.committed_problem(doc)
+    if committed:
+        raise ValueError(committed)
+    if not config.PROMPT_IMAGES:
+        return doc
+    return image_input.with_images(doc, *image_input.parse_image_setting(config.PROMPT_IMAGES))
 
 
 # ---------------------------------------------------------------------------- #

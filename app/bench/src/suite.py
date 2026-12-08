@@ -319,6 +319,20 @@ def preflight(endpoint: str, model: str) -> None:
     print(f"  preflight OK: {url} serving {ids}")
 
 
+def served_max_model_len(endpoint: str, model: str) -> int | None:
+    """The max_model_len on the model's /v1/models card, or None when the card has none."""
+    import urllib.request
+    url = endpoint.rstrip("/") + "/models"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            served = json.load(response)
+    except Exception as exc:
+        sys.exit(f"CONTEXT CHECK FAIL: cannot reach {url}: {type(exc).__name__}: {exc}")
+    cards = [entry for entry in served.get("data", []) if entry.get("id") == model]
+    limit = cards[0].get("max_model_len") if cards else None
+    return limit if isinstance(limit, int) else None
+
+
 def server_alive(endpoint: str, model: str) -> bool:
     """Report whether the endpoint still serves the expected model, without exiting.
 
@@ -883,7 +897,11 @@ def load_profile_doc(name: str | None) -> dict | None:
     if not path.exists():
         available = sorted(p.stem for p in config.PROMPT_PROFILE_DIR.glob("*.json"))
         sys.exit(f"unknown --profile {name!r}. Available: {available}")
-    return json.loads(path.read_text())
+    doc = json.loads(path.read_text())
+    problem = image_input.committed_problem(doc)
+    if problem:
+        sys.exit(problem)
+    return doc
 
 
 def resolve_profile(args, protocol: dict) -> str | None:
@@ -932,9 +950,10 @@ def build_env(args, protocol: dict, profile: dict | None) -> dict:
         "INSTANCE_TYPE": args.instance,
         "QUANTIZATION": args.quant,
         "PYTHONUNBUFFERED": "1",
-        # Always set, so only the flags can switch pod routing or accounting on.
+        # Always set, so only the flags can switch pod routing, accounting or images on.
         "THROUGHPUT_ROUTING": "pods" if args.spread_pods else "service",
         "POD_ENDPOINTS": args.pod_endpoints,
+        "PROMPT_IMAGES": "x".join(str(value) for value in image_setting(args) or ()),
     })
     return env
 
@@ -1783,6 +1802,15 @@ def parse_args() -> argparse.Namespace:
                              "because a profile pins BOTH ends of the shape. Strongly "
                              "preferred for any published figure: the input becomes a "
                              "committed artifact.")
+    parser.add_argument("--images", type=int, default=0, metavar="N",
+                        help="add N synthetic PNG images, 1 to "
+                             f"{config.MAX_IMAGES_PER_PROMPT}, to every prompt of the pinned text "
+                             "profile, rendered from each prompt's text. The result file gets "
+                             "-img<N>x<W>x<H> before the protocol and compares only with runs of "
+                             "the same profile and image setting. 0, the default, sends text.")
+    parser.add_argument("--image-size", default=None, metavar="WxH",
+                        help=f"pixel size of each --images image. Defaults to "
+                             f"{image_input.DEFAULT_IMAGE_SIZE}; needs --images N.")
     parser.add_argument("--skip-accuracy", action="store_true",
                         help="skip the correctness gate. Results are then unverified: the run "
                              "cannot show the server was serving the intended configuration.")
@@ -1832,7 +1860,7 @@ def parse_args() -> argparse.Namespace:
                      "the server is running in, or --no-provenance to record the result without "
                      "any evidence of NCCL transport, KV sizing or GPU topology.")
     refuse_pod_flags(parser, args)
-    refuse_image_profile(parser, args)
+    refuse_image_flag(parser, args)
     return args
 
 
@@ -1866,20 +1894,29 @@ def refuse_pod_flags(parser: argparse.ArgumentParser, args) -> None:
               f"harness, which has no per-pod accounting.")
 
 
-def refuse_image_profile(parser: argparse.ArgumentParser, args) -> None:
-    """Refuse an image profile on a protocol whose AIPerf harness sends text only."""
+def refuse_image_flag(parser: argparse.ArgumentParser, args) -> None:
+    """Refuse an --images setting the run cannot honour, then fill in the default image size."""
     protocol = config.PROTOCOLS[args.protocol]
-    name = resolve_profile(args, protocol)
-    doc = load_profile_doc(name)
-    if doc and image_input.has_images(doc) and protocol["harness"] in image_input.AIPERF_HARNESSES:
-        parser.error(image_input.aiperf_refusal(name))
+    doc = load_profile_doc(resolve_profile(args, protocol))
+    problems = image_input.flag_problems(args.protocol, protocol, doc, args.no_profile,
+                                         args.images, args.image_size)
+    if problems:
+        parser.error(problems[0])
+    args.image_size = args.image_size or image_input.DEFAULT_IMAGE_SIZE
+
+
+def image_setting(args) -> tuple[int, int, int] | None:
+    """The run's (count, width, height) of images per prompt, or None for a text run."""
+    if not args.images:
+        return None
+    return (args.images, *image_input.parse_image_size(args.image_size))
 
 
 def output_stem(args, protocol: dict, env: dict | None = None) -> str:
     """Build the result filename stem, encoding everything that identifies the measurement.
 
     Mirrors the recipe naming,
-    <model>-<quant>-<instance>[-<config>][-podspread]-<protocol>[-<profile>], so a
+    <model>-<quant>-<instance>[-<config>][-podspread][-img<N>x<W>x<H>]-<protocol>[-<profile>], so a
     result and the recipe that produced it share a stem and sort next to each other. This is why
     --instance takes the full instance type rather than a short tag: g7e alone once covered a
     2xlarge, a 12xlarge and a 24xlarge in the same directory.
@@ -1893,9 +1930,12 @@ def output_stem(args, protocol: dict, env: dict | None = None) -> str:
     # The config is dropped when it merely repeats the quantisation, which it usually does.
     if args.config and args.config != args.quant:
         parts.append(args.config)
-    # Before the protocol, so a <default stem>-<protocol>-*.txt glob never matches a pod-routed run.
+    # Before the protocol, so a <default stem>-<protocol>-*.txt glob never matches a pod-routed
+    # or image run.
     if args.spread_pods:
         parts.append("podspread")
+    if image_setting(args):
+        parts.append(image_input.image_token(*image_setting(args)))
     parts.append(args.protocol)
     if args.profile:
         parts.append(args.profile)
@@ -1936,6 +1976,8 @@ def print_transport_remedy(args, rep_number: int, total_reps: int) -> None:
     ]
     if args.profile:
         forwarded.append(f"--profile {args.profile}")
+    if args.images:
+        forwarded += [f"--images {args.images}", f"--image-size {args.image_size}"]
     if args.tokenizer:
         forwarded.append(f"--tokenizer {args.tokenizer}")
     if args.out_dir:
@@ -1966,13 +2008,33 @@ def run_accuracy_gate(args) -> str:
     return accuracy_gate(args.endpoint, args.model_id, args.model_tag, args.config)
 
 
-def run_image_probe(args, profile: dict | None) -> dict | None:
-    """Probe the server's image input before rep 1, exiting when it refuses or drops images.
+def run_image_probe(args, profile: dict | None) -> tuple[dict | None, list[str]]:
+    """Probe the server's image input before rep 1, then check the context fits.
 
-    Returns the probe summary, or None for a text profile, which sends no probe at all.
+    Returns the probe summary and its lock lines, or (None, []) for a text profile, which sends
+    no probe at all.
     """
     if not profile or not image_input.has_images(profile):
-        return None
+        return None, []
+    summary = probe_images(args, profile)
+    limit = check_context(args, profile, summary)
+    return summary, [image_input.probe_lock_line(summary), *image_input.context_lock_lines(limit)]
+
+
+def check_context(args, profile: dict, summary: dict) -> int | None:
+    """Exit when the longest probed request and its output cap overflow max_model_len.
+
+    Returns the server's max_model_len, or None when its /v1/models card reports none.
+    """
+    limit = served_max_model_len(args.endpoint, args.model_id)
+    problem = image_input.context_problem(summary, profile["output_tokens"], limit)
+    if problem:
+        sys.exit("\nABORTED: context check failed. No measurement was taken.\n" + problem)
+    return limit
+
+
+def probe_images(args, profile: dict) -> dict:
+    """Send the image probe, exiting when the server refuses or drops images; the summary."""
     results, problems = image_input.probe_profile(args.endpoint, args.model_id, profile)
     problems = problems or image_input.check_image_tokens(
         results, image_input.image_spec(profile)["per_prompt"])
@@ -2007,6 +2069,8 @@ def main() -> int:
     # Resolved before anything reads it, so env, lock and filename agree on the profile served.
     args.profile = resolve_profile(args, protocol)
     profile = load_profile_doc(args.profile)
+    if image_setting(args):
+        profile = image_input.with_images(profile, *image_setting(args))
     out_dir = Path(args.out_dir)
     # LoadGen's logs go to scratch, outside the results tree that holds one file per run.
     scratch = Path(tempfile.mkdtemp(prefix="bench-scratch-"))
@@ -2046,9 +2110,8 @@ def main() -> int:
     preflight(args.endpoint, args.model_id)
     # Recorded in every rep file, so an unverified run stays identifiable after the fact.
     lock.append(f"  accuracy gate : {run_accuracy_gate(args)}")
-    image_summary = run_image_probe(args, profile)
-    if image_summary:
-        lock.append(image_input.probe_lock_line(image_summary))
+    image_summary, probe_lines = run_image_probe(args, profile)
+    lock += probe_lines
 
     out_dir.mkdir(parents=True, exist_ok=True)
 

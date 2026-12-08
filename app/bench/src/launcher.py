@@ -178,16 +178,54 @@ def refuse_pod_flags(requested: list[str], forwarded: list[str], capturing: bool
                  f"({throughput}). This run's protocol runs the {harness or 'unknown'} harness.")
 
 
-def refuse_image_profile(forwarded: list[str]) -> None:
-    """Exit 1, before any kubectl call, when an image profile meets an AIPerf protocol."""
-    if "--profile" not in forwarded:
-        return
-    name = forwarded[forwarded.index("--profile") + 1]
+def forwarded_value(forwarded: list[str], flag: str) -> str | None:
+    """The value after `flag` in the forwarded arguments, or None when it is absent or last."""
+    at = forwarded.index(flag) + 1 if flag in forwarded else len(forwarded)
+    return forwarded[at] if at < len(forwarded) else None
+
+
+def forwarded_count(forwarded: list[str]) -> int:
+    """The forwarded --images count, exiting 1 when it is not a whole number."""
+    text = forwarded_value(forwarded, "--images") or "0"
+    if not text.isdigit():
+        sys.exit(f"--images must be a whole number from 0 to {config.MAX_IMAGES_PER_PROMPT}, "
+                 f"got {text!r}")
+    return int(text)
+
+
+def forwarded_profile(forwarded: list[str], protocol: dict) -> dict | None:
+    """The profile the suite will serve, as committed, or None for generated prompts.
+
+    Resolved as the suite resolves it: --no-profile, then --profile, then the protocol default.
+    """
+    if "--no-profile" in forwarded:
+        return None
+    name = forwarded_value(forwarded, "--profile") or protocol.get("profile")
+    if not name:
+        return None
     path = config.PROMPT_PROFILE_DIR / f"{name}.json"
-    if not path.exists() or forwarded_harness(forwarded) not in image_input.AIPERF_HARNESSES:
+    if not path.exists():
+        available = sorted(p.stem for p in config.PROMPT_PROFILE_DIR.glob("*.json"))
+        sys.exit(f"unknown --profile {name!r}. Available: {available}")
+    return json.loads(path.read_text())
+
+
+def refuse_image_flag(forwarded: list[str]) -> None:
+    """Exit 1, before any kubectl call, when the run cannot honour --images or --image-size.
+
+    An unknown protocol is left to the suite, which names the valid ones.
+    """
+    if "--images" not in forwarded and "--image-size" not in forwarded:
         return
-    if image_input.has_images(json.loads(path.read_text())):
-        sys.exit(image_input.aiperf_refusal(name))
+    name = forwarded_value(forwarded, "--protocol")
+    protocol = config.PROTOCOLS.get(name or "")
+    if not protocol:
+        return
+    problems = image_input.flag_problems(name, protocol, forwarded_profile(forwarded, protocol),
+                                         "--no-profile" in forwarded, forwarded_count(forwarded),
+                                         forwarded_value(forwarded, "--image-size"))
+    if problems:
+        sys.exit(problems[0])
 
 
 # ---------------------------------------------------------------------------- #
@@ -524,7 +562,7 @@ def main() -> int:
     requested = [flag for flag in POD_FLAGS if flag in forwarded]
     if requested:
         refuse_pod_flags(requested, forwarded, capturing)
-    refuse_image_profile(forwarded)
+    refuse_image_flag(forwarded)
     if capturing:
         # accuracy.py writes the reference into the repo tree, returned through the same stdout markers.
         in_job_args = [*forwarded, "--write-reference"]

@@ -113,6 +113,8 @@ HARNESS_GIT_REV = os.getenv("HARNESS_GIT_REV", "").strip()
 
 # Pinned profile name from app/bench/data/prompt_profiles/ (preferred for published results).
 PROMPT_PROFILE = env_str("PROMPT_PROFILE", "")
+# Synthetic images added to each prompt of a text profile, as NxWxH; empty adds none.
+PROMPT_IMAGES = env_str("PROMPT_IMAGES", "")
 
 # Generated-prompt fallback mode: "unique", "legacy", or "shared_prefix".
 PROMPT_MODE = env_str("PROMPT_MODE", "unique").lower()
@@ -484,6 +486,12 @@ POD_SPREAD_LIMIT = 1.25
 POD_MIN_REQUESTS = 8
 # Fewest server-counted tokens per image, a 256x256 image at 32-pixel blocks, before a probe fails.
 IMAGE_MIN_TOKENS = 64
+# Most --images per prompt, so the largest profile's images fit stamp_base's 256-entry cache.
+MAX_IMAGES_PER_PROMPT = 8
+# Longest --image-size side in pixels, bounding the server's decode memory per image.
+MAX_IMAGE_SIDE = 4096
+# Fewest --image-size pixels, a 256x256 image, which the probe's IMAGE_MIN_TOKENS floor needs.
+MIN_IMAGE_PIXELS = 256 * 256
 
 
 # ---------------------------------------------------------------------------- #
@@ -570,3 +578,5 @@ MOCK_PROXY_SEED = env_int("MOCK_PROXY_SEED", 0)
 MOCK_IMAGE_LIMIT = env_optional_int("MOCK_IMAGE_LIMIT")
 # Count no image tokens after this many image requests; unset never drops them.
 MOCK_DROP_IMAGES = env_optional_int("MOCK_DROP_IMAGES")
+# max_model_len reported on the /v1/models card; unset reports none.
+MOCK_MAX_MODEL_LEN = env_optional_int("MOCK_MAX_MODEL_LEN")

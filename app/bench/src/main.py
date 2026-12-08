@@ -64,11 +64,9 @@ def apply_profile(name: str) -> None:
     os.environ.pop("PROMPT_TOKENS", None)
     importlib.reload(config)
 
-    import image_input
-    images = f", {image_input.describe_images(doc)}" if image_input.has_images(doc) else ""
     print(f"profile: {name} ({doc['prompt_count']} pinned prompts, "
           f"nominal input {doc['target_input_tokens']} tok, "
-          f"output cap {doc['output_tokens']} tok{images})")
+          f"output cap {doc['output_tokens']} tok)")
 
 
 def parse_harness_flags() -> None:
