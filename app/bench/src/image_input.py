@@ -1,16 +1,21 @@
-"""Image prompt support for pinned profiles: recognising an image profile, validating it, and naming
-its images in run headers. An image profile uses schema prompt-profile/v3, whose `images` object
-declares how many images each prompt carries and their size, and whose prompt items are
-{"system", "text", "images"} with each image a PNG data URI. A malformed profile fails at load with
-every problem listed, because a run that silently sends fewer or different images than its profile
-declares would be labelled with a workload it never measured.
+"""Image prompt support: the --images N --image-size WxH flags, which turn a pinned text profile into
+an image profile at load, and naming its images in run headers. with_images renders N images per
+prompt from a seed derived from the prompt's text, so a declared duplicate stays an exact duplicate,
+and returns schema prompt-profile/v3, whose `images` object declares how many images each prompt
+carries and their size, and whose prompt items are {"text", "images"} with each image a PNG data
+URI. with_images validates its own output and fails with every problem listed, because a run that
+silently sends fewer or different images than its profile declares would be labelled with a
+workload it never measured.
 
 Before rep 1 the suite probes the server: each distinct prompt goes once with its image and once
 as its text twin, and usage.prompt_tokens of the two gives the server's own text and image token
 counts. A rejected request or an image counted below config.IMAGE_MIN_TOKENS stops the run, and a
 level whose server-counted input falls below the probe's smallest total reads IMAGE_DROPPED,
 because a request reached the model without its image."""
+import hashlib
 import json
+import math
+import re
 import statistics
 import urllib.error
 import urllib.request
@@ -27,6 +32,9 @@ AIPERF_HARNESSES = ("aiperf", "aiperf_trace")
 IMAGE_PROTOCOLS = ("corpus", "reasoning", "latency", "server_qps")
 PROBE_TIMEOUT_S = 120
 DROPPED = "IMAGE_DROPPED"
+DEFAULT_IMAGE_SIZE = "512x384"
+SIZE_PATTERN = re.compile(r"(\d+)x(\d+)")
+SETTING_PATTERN = re.compile(r"(\d+)x(\d+)x(\d+)")
 
 
 class ProbeResult(NamedTuple):
@@ -74,6 +82,14 @@ def aiperf_refusal(name: str) -> str:
             f"--protocol {', '.join(IMAGE_PROTOCOLS[:-1])} or {IMAGE_PROTOCOLS[-1]}.")
 
 
+def committed_problem(doc: dict) -> str:
+    """Why a committed profile cannot load because it carries images, or "" for a text profile."""
+    if not has_images(doc):
+        return ""
+    return (f"prompt profile {doc.get('name')!r} carries images, but committed profiles must be "
+            f"text. Add images to a text profile with --images N.")
+
+
 def _schema_problems(doc: dict) -> list[str]:
     """An image profile must declare schema v3."""
     if doc.get("schema") == IMAGE_SCHEMA:
@@ -93,13 +109,10 @@ def _spec_problems(spec: dict) -> list[str]:
 
 
 def _text_problems(index: int, item: dict) -> list[str]:
-    """A prompt item needs string text, and a system message, when present, must be a string."""
-    problems = []
-    if not isinstance(item.get("text"), str) or not item["text"]:
-        problems.append(f"prompt {index} has no text")
-    if not isinstance(item.get("system", ""), str):
-        problems.append(f"prompt {index} has a system message that is not a string")
-    return problems
+    """A prompt item needs string text."""
+    if isinstance(item.get("text"), str) and item["text"]:
+        return []
+    return [f"prompt {index} has no text"]
 
 
 def _uri_problem(index: int, uri: object, spec: dict) -> str:
@@ -142,6 +155,139 @@ def profile_problems(doc: dict) -> list[str]:
     for index, item in enumerate(doc.get("prompts", [])):
         problems += _item_problems(index, item, spec)
     return problems
+
+
+# ---------------------------------------------------------------------------- #
+#                          IMAGES ON A TEXT PROFILE                            #
+# ---------------------------------------------------------------------------- #
+
+def parse_image_size(text: str) -> tuple[int, int]:
+    """Read --image-size WxH as (width, height), raising ValueError when it is not that form."""
+    match = SIZE_PATTERN.fullmatch(text)
+    if not match:
+        raise ValueError(f"--image-size must be WxH, e.g. {DEFAULT_IMAGE_SIZE}, got {text!r}")
+    return int(match[1]), int(match[2])
+
+
+def _count_problems(count: int) -> list[str]:
+    """--images must lie between 0 and config.MAX_IMAGES_PER_PROMPT."""
+    if 0 <= count <= config.MAX_IMAGES_PER_PROMPT:
+        return []
+    return [f"--images must be between 0 and {config.MAX_IMAGES_PER_PROMPT}, got {count}"]
+
+
+def _side_problems(width: int, height: int) -> list[str]:
+    """Each side must lie between 1 and config.MAX_IMAGE_SIDE pixels."""
+    if all(1 <= side <= config.MAX_IMAGE_SIDE for side in (width, height)):
+        return []
+    return [f"--image-size {width}x{height}: each side must be 1 to {config.MAX_IMAGE_SIDE} "
+            f"pixels"]
+
+
+def _pixel_problems(width: int, height: int) -> list[str]:
+    """The image must hold config.MIN_IMAGE_PIXELS, or the probe's token floor would fail it."""
+    if width * height >= config.MIN_IMAGE_PIXELS:
+        return []
+    side = math.isqrt(config.MIN_IMAGE_PIXELS)
+    return [f"--image-size {width}x{height} is below {config.MIN_IMAGE_PIXELS} pixels "
+            f"({side}x{side}); the image probe's floor of {config.IMAGE_MIN_TOKENS} image tokens "
+            f"would fail"]
+
+
+def image_setting_problems(count: int, width: int, height: int) -> list[str]:
+    """Every problem with an image count and size; [] when the setting can run."""
+    return _count_problems(count) + _side_problems(width, height) + _pixel_problems(width, height)
+
+
+def parse_image_setting(text: str) -> tuple[int, int, int]:
+    """Read PROMPT_IMAGES's NxWxH as (count, width, height), raising ValueError when it is bad."""
+    match = SETTING_PATTERN.fullmatch(text)
+    if not match:
+        raise ValueError(f"PROMPT_IMAGES must be NxWxH, e.g. 1x{DEFAULT_IMAGE_SIZE}, got {text!r}")
+    setting = int(match[1]), int(match[2]), int(match[3])
+    problems = image_setting_problems(*setting)
+    if problems:
+        raise ValueError(f"PROMPT_IMAGES={text}: " + "; ".join(problems))
+    return setting
+
+
+def image_token(count: int, width: int, height: int) -> str:
+    """The result-filename token for an image setting, such as `img1x512x384`."""
+    return f"img{count}x{width}x{height}"
+
+
+def _prompt_images(text: str, count: int, width: int, height: int) -> list[str]:
+    """One prompt's images as data URIs, each seeded by a hash of the text and its index."""
+    digest = hashlib.sha256(text.encode()).hexdigest()[:16]
+    return [synthetic_images.data_uri(
+                synthetic_images.render_image(f"images-flag::{digest}::{k}", width, height))
+            for k in range(count)]
+
+
+def with_images(doc: dict, count: int, width: int, height: int) -> dict:
+    """A schema v3 copy of a text profile with `count` synthetic images on every prompt.
+
+    Raises ValueError for a copy that fails profile_problems, so a bad render stops the run
+    before any request is sent.
+    """
+    rendered = {text: _prompt_images(text, count, width, height) for text in set(doc["prompts"])}
+    source = (f"synthetic (--images {count} --image-size {width}x{height}): rendered at run time "
+              f"by app/bench/src/synthetic_images.py from each prompt's text")
+    decorated = {**doc, "schema": IMAGE_SCHEMA,
+                 "images": {"per_prompt": count, "width": width, "height": height,
+                            "format": IMAGE_FORMAT, "source": source},
+                 "prompts": [{"text": text, "images": rendered[text]} for text in doc["prompts"]]}
+    problems = profile_problems(decorated)
+    if problems:
+        raise ValueError(f"--images produced an invalid profile from {doc.get('name')!r}: "
+                         + "; ".join(problems))
+    return decorated
+
+
+def _size_without_count(count: int, size_text: str | None) -> list[str]:
+    """--image-size means nothing without at least one image."""
+    if size_text is None or count >= 1:
+        return []
+    return ["--image-size needs --images N (N >= 1)"]
+
+
+def _setting(count: int, size_text: str | None) -> list[str]:
+    """The count and size, the size defaulting to DEFAULT_IMAGE_SIZE."""
+    try:
+        width, height = parse_image_size(size_text or DEFAULT_IMAGE_SIZE)
+    except ValueError as exc:
+        return [str(exc)]
+    return image_setting_problems(count, width, height)
+
+
+def _aiperf(protocol: dict) -> list[str]:
+    """An AIPerf harness hands AIPerf a text-only dataset, so it cannot send images."""
+    if protocol["harness"] not in AIPERF_HARNESSES:
+        return []
+    return [f"--images sends images, which the AIPerf adapter cannot carry. Run it with "
+            f"--protocol {', '.join(IMAGE_PROTOCOLS[:-1])} or {IMAGE_PROTOCOLS[-1]}."]
+
+
+def _needs_profile(protocol_name: str, doc: dict | None, no_profile: bool) -> list[str]:
+    """Images attach to a pinned profile's prompts, which generated prompts do not have."""
+    if doc is not None:
+        return []
+    reason = ("--no-profile was given" if no_profile
+              else f"protocol {protocol_name!r} serves generated prompts")
+    return [f"--images needs a pinned text profile; {reason}"]
+
+
+def flag_problems(protocol_name: str, protocol: dict, doc: dict | None, no_profile: bool,
+                  count: int, size_text: str | None) -> list[str]:
+    """Every reason a run cannot honour --images and --image-size, the most basic first.
+
+    [] when neither flag is set, so a text run is never checked. `doc` is the profile the run
+    serves as committed, or None for generated prompts.
+    """
+    if not count and size_text is None:
+        return []
+    return (_size_without_count(count, size_text) + _setting(count, size_text)
+            + _aiperf(protocol) + _needs_profile(protocol_name, doc, no_profile))
 
 
 # ---------------------------------------------------------------------------- #
@@ -248,18 +394,44 @@ def _spread(values: list[int]) -> dict:
 
 def probe_summary(results: list[ProbeResult]) -> dict:
     """The probe's text, image and total token counts, and the smallest total any level may show."""
+    longest = max(results, key=lambda r: r.total_tokens)
     return {
         "prompts": len(results),
         "text": _spread([r.text_tokens for r in results]),
         "image": _spread([r.total_tokens - r.text_tokens for r in results]),
         "total": _spread([r.total_tokens for r in results]),
+        "longest": {"text": longest.text_tokens,
+                    "image": longest.total_tokens - longest.text_tokens},
     }
+
+
+def context_problem(summary: dict, output_cap: int, max_model_len: int | None) -> str:
+    """Why the longest probed request and its output cap overflow max_model_len, or "".
+
+    "" too when the server reports no max_model_len, which the lock records as a skipped check.
+    """
+    if max_model_len is None:
+        return ""
+    text, image = summary["longest"]["text"], summary["longest"]["image"]
+    if text + image + output_cap <= max_model_len:
+        return ""
+    return (f"CONTEXT OVERFLOW: the longest probed request is {text + image} tokens (text {text} "
+            f"+ image {image}) and the output cap is {output_cap}, over the server's "
+            f"max_model_len {max_model_len}. Lower --images or --image-size, or choose a smaller "
+            f"profile.")
 
 
 def probe_lock_line(summary: dict) -> str:
     """The protocol lock's record of a passed probe."""
     return (f"  image probe   : PASSED ({summary['prompts']} prompts; per request text "
             f"{summary['text']['median']}, image {summary['image']['median']} tok median)")
+
+
+def context_lock_lines(max_model_len: int | None) -> list[str]:
+    """The lock's record of a context check the server gave no max_model_len for, else []."""
+    if max_model_len is not None:
+        return []
+    return ["  context check : skipped (server reports no max_model_len)"]
 
 
 def level_verdicts(harness: str, shapes: list[dict[int, dict]], reps: list[dict[int, dict]],

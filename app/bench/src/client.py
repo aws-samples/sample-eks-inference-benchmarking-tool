@@ -73,16 +73,14 @@ _stamp_count = itertools.count()
 def chat_messages(prompt: str | dict) -> list[dict]:
     """The chat messages for one prompt.
 
-    A string is one user message whose content is the string. An image prompt item is an
-    optional system message, then one user message whose content is a text part followed by
-    an image_url part per image.
+    A string is one user message whose content is the string. An image prompt item is one user
+    message whose content is a text part followed by an image_url part per image.
     """
     if isinstance(prompt, str):
         return [{"role": "user", "content": prompt}]
-    messages = [{"role": "system", "content": prompt["system"]}] if prompt.get("system") else []
     content = [{"type": "text", "text": prompt["text"]}]
     content += [{"type": "image_url", "image_url": {"url": uri}} for uri in prompt["images"]]
-    return messages + [{"role": "user", "content": content}]
+    return [{"role": "user", "content": content}]
 
 
 def _stamped(prompt: dict) -> dict:

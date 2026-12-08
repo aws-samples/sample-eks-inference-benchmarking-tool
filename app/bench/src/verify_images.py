@@ -4,25 +4,27 @@ because the per-request stamp swaps that row in place; a thousand stamps of one 
 size and dimensions and give a thousand distinct pixel digests, or a server's image cache could
 serve a repeat and understate vision cost. A malformed image profile must fail validation with a
 named problem, and the per-level drop check must fail a level whose input lost its image in any
-rep. An image prompt must become a system message and a user message of text and image
-parts with a fresh stamp per request, and a string prompt must build a one-message body. The
-offline token counter must count an image profile's text alone and say so, and the AIPerf
-converter must refuse an image profile rather than write its prompts as text. The committed
-image_chat profile must load and validate, keep its prompts distinct from the first line, keep the
-launcher payload under the ConfigMap limit, and be refused on an AIPerf protocol by both the suite
-and the launcher.
+rep. An image prompt must become one user message of text and image parts with a fresh stamp per
+request, and a string prompt must build a one-message body. The AIPerf converter must refuse an
+image profile rather than write its prompts as text, both profile loaders must refuse a committed
+profile that carries images, and the launcher payload must stay under the
+ConfigMap limit. The --images helpers must read a good setting and name each bad one, and
+with_images must turn rag_document into a valid image profile, byte-identical on every call, whose
+duplicate stays a duplicate and whose input is left untouched.
 
 The mock wire checks start mock_server.py on a free port and POST to it: text parts count as
 words, a 512x384 image adds 194 tokens, MOCK_IMAGE_LIMIT and MOCK_DROP_IMAGES refuse and drop
 images, and the image counters appear only after an image request and count stamped copies apart.
 The harness wire checks run throughput, latency and, when mlcommons-loadgen is installed,
-arrival_rate with image_chat against a fresh mock: every request must succeed, carry its image
-tokens and reach the mock as a distinct image, and the completions endpoint must be refused. The
-suite wire checks run main.py suite with image_chat: a corpus and a latency run pass the probe and
-report IMAGE INPUT with every level ok, in lines no result-file reader can mistake for its own; a
-server refusing images, or dropping them all, stops the run before rep 1 with no file; and one
-dropping them mid-run writes the file with IMAGE_DROPPED and exits 1. They talk only to the local
-mock."""
+arrival_rate with rag_document and PROMPT_IMAGES=1x512x384 against a fresh mock: every request must
+succeed, carry its image tokens and reach the mock as a distinct image, and the completions
+endpoint must be refused. The suite wire checks run main.py suite with rag_document --images 1: a
+corpus and a latency run pass the probe and report IMAGE INPUT with every level ok, in lines no
+result-file reader can mistake for its own, and the result name carries img1x512x384 while a text
+run's stem stays exact; a server refusing images, dropping them all, or reporting a max_model_len
+too small for the probed request stops the run before rep 1 with no file; and one dropping them
+mid-run writes the file with IMAGE_DROPPED and exits 1. The suite and launcher must refuse the flag
+on an AIPerf protocol and on generated prompts. They talk only to the local mock."""
 import copy
 import json
 import os
@@ -40,13 +42,17 @@ from pathlib import Path
 WIDTH, HEIGHT = 512, 384
 SEED = "verify-images::0"
 IMAGE_TOKENS = 194
-PROFILE = "image_chat"
+PROFILE = "rag_document"
+FLAG_SETTING = "1x512x384"
+FLAG_STEM = "-img1x512x384-corpus-rag_document"
+TEXT_STEM = "qwen3.8-27b-nvfp4-g7.2xlarge-nvfp4-fp8kv-8k-thinkoff-corpus-rag_document"
 MAIN = Path(__file__).parent / "main.py"
 # The identity flags a suite dry run needs, with no server, cluster or provenance.
 SUITE_DRY_RUN = ["--instance", "mock.xlarge", "--config", "c", "--model-tag", "mock",
                  "--quant", "q", "--model-id", "mock-model", "--no-provenance", "--dry-run"]
 SUITE_RUN = ["--reps", "1", "--no-latency", "--skip-accuracy", "--no-provenance",
-             "--allow-loopback-latency", "--profile", PROFILE, "--instance", "mock.xlarge",
+             "--allow-loopback-latency", "--profile", PROFILE, "--images", "1",
+             "--instance", "mock.xlarge",
              "--config", "c", "--model-tag", "mock", "--quant", "q", "--model-id", "mock-model"]
 ROW_REGEXES = ("ROW_THROUGHPUT", "ROW_LATENCY", "ROW_QPS", "ROW_TRACE", "ROW_SHAPE", "ROW_FILL",
                "ROW_SUCCESS", "ROW_POD_LEVEL", "ROW_POD_BALANCE")
@@ -131,7 +137,7 @@ def image_profile(count: int = 2) -> dict:
         "distinct_prompt_count": count, "target_input_tokens": 8, "output_tokens": 16,
         "images": {"per_prompt": 1, "width": WIDTH, "height": HEIGHT, "format": "png",
                    "source": "synthetic", "stamp": "last pixel row, per request", "note": ""},
-        "prompts": [{"system": f"system guidelines {i}", "text": f"describe image number {i}",
+        "prompts": [{"text": f"describe image number {i}",
                      "images": [si.data_uri(si.render_image(f"{SEED}::{i}", WIDTH, HEIGHT))]}
                     for i in range(count)],
     }
@@ -199,7 +205,7 @@ def verdict_checks() -> None:
 
 
 def request_checks() -> None:
-    """Image requests carry system, text and stamped image parts; string requests are unchanged."""
+    """Image requests carry text and stamped image parts; string requests are unchanged."""
     import client
     import config
     import synthetic_images as si
@@ -209,8 +215,8 @@ def request_checks() -> None:
     messages = body["messages"]
     roles = [m["role"] for m in messages]
     parts = [part["type"] for part in messages[-1]["content"]] if roles[-1:] == ["user"] else []
-    check("an image prompt is a system message, then a user message of text then image_url",
-          roles == ["system", "user"] and parts == ["text", "image_url"], f"{roles} {parts}")
+    check("an image prompt is one user message of text then image_url",
+          roles == ["user"] and parts == ["text", "image_url"], f"{roles} {parts}")
     first, second = client.build_request(item, 7)[1], client.build_request(item, 7)[1]
     urls = [b["messages"][-1]["content"][1]["image_url"]["url"] for b in (first, second)]
     texts = [b["messages"][-1]["content"][0]["text"] for b in (first, second)]
@@ -232,43 +238,12 @@ def request_checks() -> None:
     check("an image prompt on the completions route raises TypeError", refused)
 
 
-class WordTokenizer:
-    """A tokenizer stand-in that counts words and records every chat it templates."""
-
-    def __init__(self, chat_template: str | None = None) -> None:
-        self.chat_template = chat_template
-        self.chats: list[list[dict]] = []
-
-    def encode(self, text: str) -> list[str]:
-        return text.split()
-
-    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=True):
-        self.chats.append(messages)
-        return " ".join(f"<{m['role']}> {m['content']}" for m in messages).split()
-
-
 def consumer_checks() -> None:
-    """Offline counts cover text only for an image profile; the AIPerf converter refuses it."""
+    """The AIPerf converter refuses an image profile rather than write its prompts as text."""
     import aiperf_profiles
-    import verify_profiles
     import workload
 
     doc = image_profile()
-    words = len("system guidelines 0".split()) + len("describe image number 0".split())
-    tokenizer = WordTokenizer(chat_template="stub")
-    measured = verify_profiles.measure_profile(tokenizer, doc)
-    check("measure_profile counts an image profile's system and user text, raw",
-          measured["raw_min"] == words and measured.get("images_excluded") is True, str(measured))
-    contents = [m["content"] for chat in tokenizer.chats for m in chat]
-    check("measure_profile templates [system, user] string messages with no image",
-          [m["role"] for m in tokenizer.chats[0]] == ["system", "user"]
-          and all(isinstance(c, str) and "data:" not in c for c in contents),
-          str([m["role"] for m in tokenizer.chats[0]]))
-    text = {"prompts": ["one two three", "four five"], "target_input_tokens": 3}
-    plain = verify_profiles.measure_profile(WordTokenizer(), text)
-    check("measure_profile adds no key for a text profile",
-          "images_excluded" not in plain and plain["raw_median"] == 2, str(plain))
-
     real_load = workload.load_profile
     workload.load_profile = lambda name=None: doc
     try:
@@ -279,6 +254,37 @@ def consumer_checks() -> None:
     check("profile_to_jsonl refuses an image profile with ValueError", refused)
 
 
+def committed_checks() -> None:
+    """Both profile loaders refuse a committed file that carries images."""
+    import config
+    import suite
+    import workload
+
+    real_dir = config.PROMPT_PROFILE_DIR
+    with tempfile.TemporaryDirectory(prefix="verify-images-profiles-") as scratch:
+        (Path(scratch) / "verify_images.json").write_text(json.dumps(image_profile()))
+        config.PROMPT_PROFILE_DIR = Path(scratch)
+        try:
+            workload_error = loader_error(workload.load_profile)
+            suite_error = loader_error(suite.load_profile_doc)
+        finally:
+            config.PROMPT_PROFILE_DIR = real_dir
+    phrase = "committed profiles must be text"
+    check("workload.load_profile refuses a committed image profile with ValueError",
+          workload_error[0] is ValueError and phrase in workload_error[1], str(workload_error))
+    check("suite.load_profile_doc exits on a committed image profile",
+          suite_error[0] is SystemExit and phrase in suite_error[1], str(suite_error))
+
+
+def loader_error(load) -> tuple[type | None, str]:
+    """The exception type and message load("verify_images") raises, or (None, "")."""
+    try:
+        load("verify_images")
+    except (ValueError, SystemExit) as exc:
+        return type(exc), str(exc)
+    return None, ""
+
+
 def run_main(*args: str) -> tuple[int, str]:
     """Run main.py with the given arguments: (exit code, stdout and stderr together)."""
     done = subprocess.run([sys.executable, str(MAIN), *args], capture_output=True, text=True,
@@ -286,62 +292,31 @@ def run_main(*args: str) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
-def leading_overlap(first: str, second: str) -> int:
-    """How many leading characters two strings share."""
-    return len(os.path.commonprefix([first, second]))
-
-
-def disk_profile_checks(scratch: Path) -> None:
-    """The committed profile validates, stays distinct and shippable, and AIPerf refuses it."""
+def payload_checks() -> None:
+    """The launcher payload, which carries every committed profile, fits the ConfigMap."""
     import config
     import launcher
-    import workload
 
-    doc = workload.load_profile(PROFILE)
-    prompts = doc["prompts"]
-    distinct = list({json.dumps(p, sort_keys=True): p for p in prompts}.values())
-    check(f"{PROFILE} loads and validates with 16 prompts, 15 distinct",
-          len(prompts) == 16 and len(distinct) == 15 == doc["distinct_prompt_count"],
-          f"{len(prompts)} prompts, {len(distinct)} distinct")
-    overlap = max(leading_overlap(a["system"], b["system"])
-                  for i, a in enumerate(distinct) for b in distinct[i + 1:])
-    check("no two distinct prompts share more than 200 leading characters of system text",
-          overlap <= 200, f"{overlap} shared")
     payload = len(launcher.pack_harness(config.PROJECT_ROOT))
     print(f"        (for the record: payload {payload // 1024} KiB base64, "
           f"limit {launcher.PAYLOAD_LIMIT_B // 1024} KiB)")
     check("the launcher payload stays under PAYLOAD_LIMIT_B", payload < launcher.PAYLOAD_LIMIT_B,
           f"{payload} >= {launcher.PAYLOAD_LIMIT_B}")
-    refusal = "sends images, which the AIPerf adapter cannot carry"
-    code, out = run_main("suite", "--protocol", "corpus_aiperf", "--profile", PROFILE,
-                         "--out-dir", str(scratch), *SUITE_DRY_RUN)
-    check("measure-local refuses image_chat on corpus_aiperf with exit 2",
-          code == 2 and refusal in out, f"exit {code}: {out[-300:]}")
-    code, out = run_main("launch", "--protocol", "corpus_aiperf", "--profile", PROFILE,
-                         "--out-dir", str(scratch), *LAUNCH_DRY_RUN)
-    check("measure refuses image_chat on corpus_aiperf with exit 1",
-          code == 1 and refusal in out and "=== preflight ===" not in out,
-          f"exit {code}: {out[-300:]}")
-    code, out = run_main("suite", "--protocol", "corpus", "--profile", PROFILE,
-                         "--out-dir", str(scratch), *SUITE_DRY_RUN)
-    check("measure-local accepts image_chat on corpus in a dry run and names the probe",
-          code == 0 and "image probe sends each of 15 distinct prompts" in out,
-          f"exit {code}: {out[-300:]}")
 
 
 def smallest_prompt_words() -> int:
-    """The fewest words the mock counts for any image_chat prompt, text only."""
+    """The fewest words the mock counts for any rag_document prompt, text only."""
     import workload
-    return min(len(f"{p['system']} {p['text']}".split())
-               for p in workload.load_profile(PROFILE)["prompts"])
+    return min(len(p.split()) for p in workload.load_profile(PROFILE)["prompts"])
 
 
 def run_harness(harness: str, port: int, **env: str) -> tuple[int, str]:
-    """Run main.py <harness> with image_chat against the mock on port: (exit code, output)."""
+    """Run main.py <harness> with rag_document and one image per prompt: (exit code, output)."""
     done = subprocess.run(
         [sys.executable, str(MAIN), harness],
         env={**os.environ, **CHECK_ENV, "VLLM_API_URL": f"http://127.0.0.1:{port}/v1",
-             "PROMPT_PROFILE": PROFILE, "MAX_TOKENS": "16", **env},
+             "PROMPT_PROFILE": PROFILE, "PROMPT_IMAGES": FLAG_SETTING, "MAX_TOKENS": "16",
+             **env},
         capture_output=True, text=True, timeout=600)
     return done.returncode, done.stdout + done.stderr
 
@@ -350,6 +325,14 @@ def kv_lines(output: str, kind: str) -> list[dict[str, str]]:
     """Every `kind key=value ...` line of a harness run, split into dicts."""
     return [dict(token.split("=", 1) for token in line.split()[1:] if "=" in token)
             for line in output.splitlines() if line.startswith(kind + " ")]
+
+
+def distinct_image_check(label: str, text: str) -> None:
+    """Every image request in the mock's /metrics text reached it as a distinct image."""
+    images = counter(text, "mock:image_requests_total")
+    check(f"{label}: every image request reached the mock as a distinct image",
+          images > 0 and counter(text, "mock:distinct_images_total") == images,
+          f"requests={images} distinct={counter(text, 'mock:distinct_images_total')}")
 
 
 def closed_loop_checks(harness: str, sweep: str, requests: int, floor: int, **env: str) -> None:
@@ -370,20 +353,18 @@ def closed_loop_checks(harness: str, sweep: str, requests: int, floor: int, **en
     check(f"{harness}: every level's input_min is at least {floor} (text plus {IMAGE_TOKENS})",
           len(shapes) == len(sweep.split(",")) and all(int(s["input_min"]) >= floor
                                                        for s in shapes), str(shapes))
-    images = counter(text, "mock:image_requests_total")
-    check(f"{harness}: every image request reached the mock as a distinct image",
-          images > 0 and counter(text, "mock:distinct_images_total") == images,
-          f"requests={images} distinct={counter(text, 'mock:distinct_images_total')}")
+    distinct_image_check(harness, text)
 
 
 def open_loop_checks(floor: int, scratch: Path) -> None:
-    """arrival_rate at a low rate: no failures, and the median input carries the image."""
+    """arrival_rate at a low rate: no failures, the median input carries the image, all distinct."""
     port = free_port()
     mock = start_mock(port)
     try:
         code, out = run_harness("arrival_rate", port, SERVER_TARGET_QPS="20",
                                 MIN_QUERY_COUNT="60", WARMUP_REQUESTS="2", MIN_DURATION_S="1",
                                 LOADGEN_OUTDIR=str(scratch / "loadgen"))
+        text = metrics(port)
     finally:
         stop(mock)
     rows = kv_lines(out, "QPS_ROW")
@@ -392,10 +373,11 @@ def open_loop_checks(floor: int, scratch: Path) -> None:
           f"exit {code} {row} {out[-300:]}")
     check(f"arrival_rate: input_tokens_median is at least {floor} (text plus {IMAGE_TOKENS})",
           int(row.get("input_tokens_median") or 0) >= floor, str(row))
+    distinct_image_check("arrival_rate", text)
 
 
 def harness_checks(scratch: Path) -> None:
-    """Drive the three request-building harnesses with image_chat, and refuse completions."""
+    """Drive the three request-building harnesses with --images 1, and refuse completions."""
     floor = smallest_prompt_words() + IMAGE_TOKENS
     closed_loop_checks("throughput", "8,32", 64, floor, MIN_DURATION_S="0")
     closed_loop_checks("latency", "1,8", 16, floor)
@@ -414,8 +396,12 @@ def harness_checks(scratch: Path) -> None:
           code != 0 and "BENCH_ENDPOINT=chat" in out, f"exit {code}: {out[-300:]}")
 
 
-def run_suite(protocol: str, out_dir: Path, **mock_env: str) -> tuple[int, str, str]:
-    """Run main.py suite with image_chat against a fresh mock: (exit code, output, result file)."""
+def run_suite(protocol: str, out_dir: Path,
+              **mock_env: str) -> tuple[int, str, str, list[str]]:
+    """Run main.py suite with rag_document --images 1 against a fresh mock.
+
+    Returns (exit code, output, result file text, result file names).
+    """
     port = free_port()
     mock = start_mock(port, **mock_env)
     try:
@@ -424,7 +410,8 @@ def run_suite(protocol: str, out_dir: Path, **mock_env: str) -> tuple[int, str, 
     finally:
         stop(mock)
     files = sorted(out_dir.glob("*.txt"))
-    return code, out, files[0].read_text() if len(files) == 1 else ""
+    text = files[0].read_text() if len(files) == 1 else ""
+    return code, out, text, [path.name for path in files]
 
 
 def section(text: str, heading: str) -> list[str]:
@@ -472,11 +459,15 @@ def reader_checks(text: str) -> None:
 
 
 def corpus_suite_checks(scratch: Path) -> None:
-    """A passing corpus run: the probe lock line, IMAGE INPUT and the readers."""
-    code, out, text = run_suite("corpus", scratch / "corpus")
+    """A passing corpus run: its name, the probe lock lines, IMAGE INPUT and the readers."""
+    code, out, text, names = run_suite("corpus", scratch / "corpus")
     image = section(text, "IMAGE INPUT")
-    check("corpus: exits 0 and the lock says image probe   : PASSED",
-          code == 0 and "  image probe   : PASSED" in text, f"exit {code}: {out[-300:]}")
+    check(f"corpus: exits 0 and writes one file named with {FLAG_STEM}",
+          code == 0 and len(names) == 1 and FLAG_STEM in names[0], f"exit {code} {names}")
+    check("corpus: the lock records the probe and the skipped context check",
+          "  image probe   : PASSED" in text
+          and "  context check : skipped (server reports no max_model_len)" in text,
+          out[-300:])
     check("corpus: IMAGE INPUT reports text, image and total tokens",
           all(any(line.startswith(f"  {kind} tokens") for line in image)
               for kind in ("text", "image", "total")), "\n".join(image))
@@ -487,24 +478,171 @@ def corpus_suite_checks(scratch: Path) -> None:
 
 
 def failing_suite_checks(scratch: Path) -> None:
-    """Refused and dropped images stop the run before rep 1; a mid-run drop writes and fails."""
-    code, out, text = run_suite("latency", scratch / "latency")
+    """Refused, dropped or overflowing images stop the run before rep 1; a mid-run drop fails."""
+    code, out, text, _ = run_suite("latency", scratch / "latency")
     check("latency: exits 0 with verdict=ok at every level",
           code == 0 and bool(verdicts(text)) and set(verdicts(text)) == {"ok"},
           f"exit {code} {verdicts(text)} {out[-300:]}")
-    code, out, text = run_suite("corpus", scratch / "refused", MOCK_IMAGE_LIMIT="0")
+    code, out, text, _ = run_suite("corpus", scratch / "refused", MOCK_IMAGE_LIMIT="0")
     check("MOCK_IMAGE_LIMIT=0: exit 1 with the server's reason and the recipe hint, no file",
           code == 1 and "SERVER REJECTED IMAGE INPUT: HTTP 400" in out
           and "At most 0 image(s)" in out and "--limit-mm-per-prompt" in out and not text,
           f"exit {code}: {out[-400:]}")
-    code, out, text = run_suite("corpus", scratch / "ignored", MOCK_DROP_IMAGES="0")
+    code, out, text, _ = run_suite("corpus", scratch / "ignored", MOCK_DROP_IMAGES="0")
     check("MOCK_DROP_IMAGES=0: exit 1 naming image tokens below the floor of 64, no file",
           code == 1 and "0 image tokens" in out and "below the floor of 64" in out and not text,
           f"exit {code}: {out[-400:]}")
-    code, out, text = run_suite("corpus", scratch / "midrun", MOCK_DROP_IMAGES="20")
+    code, out, text, _ = run_suite("corpus", scratch / "midrun", MOCK_DROP_IMAGES="20")
     check("MOCK_DROP_IMAGES=20: the file is written with IMAGE_DROPPED and the run exits 1",
           code == 1 and "IMAGE_DROPPED" in verdicts(text) and "images were dropped" in out,
           f"exit {code} {verdicts(text)} {out[-300:]}")
+    code, out, _, names = run_suite("corpus", scratch / "overflow", MOCK_MAX_MODEL_LEN="1000")
+    check("MOCK_MAX_MODEL_LEN=1000: exit 1 with CONTEXT OVERFLOW, no file",
+          code == 1 and "CONTEXT OVERFLOW" in out and not names, f"exit {code}: {out[-400:]}")
+
+
+def flag_problem_named(count: int, size: str | None, phrase: str) -> tuple[bool, str]:
+    """(True when corpus with rag_document names `phrase` for this setting, every problem)."""
+    import config
+    import image_input
+    import suite
+    problems = image_input.flag_problems("corpus", config.PROTOCOLS["corpus"],
+                                         suite.load_profile_doc(PROFILE), False, count, size)
+    return any(phrase in problem for problem in problems), "; ".join(problems)
+
+
+def flag_checks() -> None:
+    """The flag parsers, each bad setting as a named problem, and the context check."""
+    import config
+    import image_input
+
+    check("parse_image_setting reads 1x512x384 and parse_image_size reads 512x384",
+          image_input.parse_image_setting(FLAG_SETTING) == (1, WIDTH, HEIGHT)
+          and image_input.parse_image_size("512x384") == (WIDTH, HEIGHT))
+    check("image_token gives img1x512x384", image_input.image_token(1, WIDTH, HEIGHT)
+          == "img1x512x384")
+    check("parse_image_setting raises ValueError for 1x512 and for 9x512x384",
+          raises(ValueError, image_input.parse_image_setting, "1x512")
+          and raises(ValueError, image_input.parse_image_setting, "9x512x384"))
+    check("no --images and no --image-size is no problem",
+          image_input.flag_problems("corpus", config.PROTOCOLS["corpus"], None, False, 0, None)
+          == [])
+    cases = [
+        ("--image-size without --images", 0, "512x384", "--image-size needs --images N"),
+        ("--images 9", 9, None, "between 0 and 8, got 9"),
+        ("--image-size 512", 1, "512", "must be WxH, e.g. 512x384, got '512'"),
+        ("--image-size 0x384", 1, "0x384", "each side must be 1 to 4096 pixels"),
+        ("--image-size 5000x100", 1, "5000x100", "each side must be 1 to 4096 pixels"),
+        ("--image-size 128x128", 1, "128x128", "is below 65536 pixels (256x256)"),
+    ]
+    for label, count, size, phrase in cases:
+        named, detail = flag_problem_named(count, size, phrase)
+        check(f"{label} is a named problem", named, detail)
+    summary = {"longest": {"text": 900, "image": IMAGE_TOKENS}}
+    overflow = image_input.context_problem(summary, 16, 1000)
+    check("context_problem names CONTEXT OVERFLOW with the text and image tokens",
+          overflow.startswith("CONTEXT OVERFLOW")
+          and f"text 900 + image {IMAGE_TOKENS}" in overflow, overflow)
+    check("context_problem is empty when the request fits or max_model_len is None",
+          image_input.context_problem(summary, 16, 2000) == ""
+          and image_input.context_problem(summary, 16, None) == "")
+
+
+def decorate_checks() -> None:
+    """with_images on rag_document is valid and deterministic, and leaves its input alone."""
+    import image_input
+    import suite
+    import synthetic_images as si
+
+    doc = suite.load_profile_doc(PROFILE)
+    original = copy.deepcopy(doc)
+    decorated = image_input.with_images(doc, 1, WIDTH, HEIGHT)
+    items = decorated["prompts"]
+    distinct = {json.dumps(item, sort_keys=True) for item in items}
+    check(f"with_images({PROFILE}) gives 16 items, 15 distinct, with no profile problems",
+          len(items) == 16 and len(distinct) == 15
+          and image_input.profile_problems(decorated) == [],
+          f"{len(items)} items, {len(distinct)} distinct")
+    check("the copy is schema v3, has no system key, and keeps each prompt's text",
+          decorated["schema"] == image_input.IMAGE_SCHEMA and all("system" not in i for i in items)
+          and [i["text"] for i in items] == doc["prompts"])
+    again = image_input.with_images(doc, 1, WIDTH, HEIGHT)
+    check("two calls give identical bytes", json.dumps(again) == json.dumps(decorated))
+    digests = {si.pixel_digest(item["images"][0]) for item in items}
+    check("the duplicate at index 15 carries index 0's image, and 15 prompts get 15 images",
+          items[15]["images"] == items[0]["images"] and len(digests) == 15, f"{len(digests)}")
+    check("the input profile is not modified", doc == original)
+    two = image_input.with_images(doc, 2, 1024, 768)["prompts"][0]["images"]
+    check("--images 2 --image-size 1024x768 gives two different 1024x768 images",
+          len(two) == 2 and two[0] != two[1]
+          and [si.png_info(uri) for uri in two] == [(1024, 768)] * 2)
+
+
+
+def flag_args(*extra: str):
+    """suite.parse_args for the text dry run's identity, plus `extra`."""
+    import suite
+    saved = sys.argv
+    sys.argv = ["suite", "--protocol", "corpus", "--profile", PROFILE, "--instance",
+                "g7.2xlarge", "--config", "nvfp4-fp8kv-8k-thinkoff", "--model-tag", "qwen3.8-27b",
+                "--quant", "nvfp4", "--out-dir", "/nonexistent", "--no-provenance", *extra]
+    try:
+        return suite.parse_args()
+    finally:
+        sys.argv = saved
+
+
+def stem_env_checks() -> None:
+    """The stem gains the image token only with the flag, and PROMPT_IMAGES cannot leak in."""
+    import config
+    import suite
+
+    protocol = config.PROTOCOLS["corpus"]
+    doc = suite.load_profile_doc(PROFILE)
+    text, image = flag_args(), flag_args("--images", "1")
+    check("without --images the stem equals the text run's stem exactly",
+          suite.output_stem(text, protocol) == TEXT_STEM, suite.output_stem(text, protocol))
+    check(f"with --images 1 the stem contains {FLAG_STEM}",
+          FLAG_STEM in suite.output_stem(image, protocol), suite.output_stem(image, protocol))
+    os.environ["PROMPT_IMAGES"] = FLAG_SETTING
+    try:
+        leaked = suite.build_env(text, protocol, doc).get("PROMPT_IMAGES")
+        flagged = suite.build_env(image, protocol, doc).get("PROMPT_IMAGES")
+    finally:
+        del os.environ["PROMPT_IMAGES"]
+    check("an exported PROMPT_IMAGES is overwritten with '' on a text run",
+          leaked == "", repr(leaked))
+    check(f"--images 1 sets PROMPT_IMAGES={FLAG_SETTING}", flagged == FLAG_SETTING, repr(flagged))
+
+
+def flag_suite_dry_checks(scratch: Path) -> None:
+    """Suite and launcher dry runs: the image run renders, and each refusal names itself."""
+    stem_env_checks()
+    code, out = run_main("suite", "--protocol", "corpus", "--profile", PROFILE, "--images",
+                         "1", "--out-dir", str(scratch), *SUITE_DRY_RUN)
+    check(f"measure-local --images 1 dry run exits 0 with {FLAG_STEM}, the probe and the lock",
+          code == 0 and f"{FLAG_STEM}.txt" in out
+          and "image probe sends each of 15 distinct prompts" in out
+          and "synthetic (--images 1 --image-size 512x384)" in out, f"exit {code}: {out[-300:]}")
+    refusals = [
+        ("corpus_aiperf", ("--protocol", "corpus_aiperf", "--images", "1"),
+         "--images sends images, which the AIPerf adapter cannot carry"),
+        ("latency_longctx", ("--protocol", "latency_longctx", "--images", "1"),
+         "protocol 'latency_longctx' serves generated prompts"),
+        ("--no-profile", ("--protocol", "corpus", "--no-profile", "--images", "1"),
+         "--no-profile was given"),
+        ("--image-size alone", ("--protocol", "corpus", "--image-size", "512x384"),
+         "--image-size needs --images N"),
+    ]
+    for label, args, phrase in refusals:
+        code, out = run_main("suite", *args, "--out-dir", str(scratch), *SUITE_DRY_RUN)
+        check(f"measure-local refuses --images with {label}: exit 2 naming it",
+              code == 2 and phrase in out, f"exit {code}: {out[-300:]}")
+    code, out = run_main("launch", "--protocol", "corpus_aiperf", "--images", "1",
+                         "--out-dir", str(scratch), *LAUNCH_DRY_RUN)
+    check("measure refuses --images on corpus_aiperf with exit 1 before preflight",
+          code == 1 and "AIPerf adapter cannot carry" in out and "=== preflight ===" not in out,
+          f"exit {code}: {out[-300:]}")
 
 
 def free_port() -> int:
@@ -646,11 +784,15 @@ def main() -> int:
     request_checks()
     print("consumer checks:")
     consumer_checks()
+    committed_checks()
+    payload_checks()
+    print("flag checks:")
+    flag_checks()
+    decorate_checks()
     print("mock wire checks:")
     mock_checks()
-    print(f"{PROFILE} profile checks:")
     with tempfile.TemporaryDirectory(prefix="verify-images-") as scratch:
-        disk_profile_checks(Path(scratch))
+        flag_suite_dry_checks(Path(scratch))
         print("harness wire checks:")
         harness_checks(Path(scratch))
         print("suite wire checks:")
