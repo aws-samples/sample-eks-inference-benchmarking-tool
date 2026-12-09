@@ -51,6 +51,12 @@ Every recipe passes `--no-enable-prefix-caching`, so its benchmarks measure unca
 | [Runbook](../docs/runbooks/qwen2.5-7b/fp8-g6e.12xlarge-runbook.md) | `g6e.12xlarge` | FP8 | 16-bit | Auto | 1x L40S | TP1 | Deployment, Service | AWS DLC |
 | [Runbook](../docs/runbooks/qwen2.5-7b/fp8-g7e.12xlarge-runbook.md) | `g7e.12xlarge` | FP8 | 16-bit | Auto | 1x RTX PRO 6000 | TP1 | Deployment, Service | AWS DLC |
 
+### Qwen4-35B-A3B
+
+| Runbook | Instance | Weights Precision | KV Precision | Attention backend | GPUs | Parallelism | Kubernetes resources | Image |
+|:---|:---|:---|:---|:---|:---|:---|:---|:---|
+| [Runbook](../docs/runbooks/qwen4-35b-a3b/fp8-g7e.2xlarge-fp8kv-8k-seq256-thinkoff-runbook.md) | `g7e.2xlarge` | FP8 | FP8 | Auto | 1x RTX PRO 6000 | TP1, 256 sequences | Deployment, Service | Upstream vLLM |
+
 ### Gemma 4 31B
 
 | Runbook | Instance | Weights Precision | KV Precision | Attention backend | GPUs | Parallelism | Kubernetes resources | Image |

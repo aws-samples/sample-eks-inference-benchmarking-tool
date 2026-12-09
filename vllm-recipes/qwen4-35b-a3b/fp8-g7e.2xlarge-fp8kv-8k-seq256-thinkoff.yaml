@@ -1,0 +1,156 @@
+# Qwen4-35B-A3B FP8 batch-offline serving with a vLLM main-branch nightly (0.35.0rc1.dev597) on one g7e.2xlarge: one single-GPU
+# replica, FP8 weights and KV cache, 8k context, 256 sequences, 16,384 batched tokens per step, output
+# streamed every 10 tokens, one image of at most 192 tokens per request, thinking disabled, and the
+# Rust frontend. vLLM keeps the 20.5 GB n-gram embedding table in pinned host memory, so the pod's
+# memory limit covers it.
+# SUBSTITUTE: WEIGHTS_BUCKET and AWS_REGION in the init container.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen4-vllm-g7e-2xl-fp8-8k-thinkoff
+  labels: { app: qwen4-vllm-g7e-2xl-fp8-8k-thinkoff }
+spec:
+  progressDeadlineSeconds: 3600
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: qwen4-vllm-g7e-2xl-fp8-8k-thinkoff }
+  template:
+    metadata:
+      labels: { app: qwen4-vllm-g7e-2xl-fp8-8k-thinkoff }
+    spec:
+      serviceAccountName: qwen4-35b-a3b-bench
+      nodeSelector:
+        node.kubernetes.io/instance-type: "g7e.2xlarge"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: fetch-weights
+          image: public.ecr.aws/aws-cli/aws-cli:latest
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              D=/models/qwen4-35b-a3b-fp8
+              available_gib=$(df -Pk /models | awk 'NR==2 {print int($4/1048576)}')
+              echo "model storage has ${available_gib} GiB free"
+              test "$available_gib" -ge "$MIN_FREE_GIB" || { echo "FATAL: /models is not the NVMe array" >&2; exit 1; }
+              aws configure set default.s3.max_concurrent_requests 32
+              echo "weights sync start $(date -u)"
+              aws s3 sync "s3://${WEIGHTS_BUCKET}/${WEIGHTS_PREFIX}/" "$D/" --region "${AWS_REGION}" --only-show-errors
+              shards=$(find "$D" -maxdepth 1 -name '*.safetensors' | wc -l)
+              total_bytes=$(du -sb "$D" | cut -f1)
+              echo "weights staged: ${shards} shards, ${total_bytes} bytes $(date -u)"
+              test -f "$D/config.json" || { echo "FATAL: no config.json" >&2; exit 1; }
+              test "$shards" -eq "$EXPECTED_SHARDS" || { echo "FATAL: expected $EXPECTED_SHARDS shards, got $shards" >&2; exit 1; }
+              test "$total_bytes" -ge "$MIN_TOTAL_BYTES" || { echo "FATAL: expected at least $MIN_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+              test "$total_bytes" -le "$MAX_TOTAL_BYTES" || { echo "FATAL: expected at most $MAX_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+          env:
+            - name: MIN_FREE_GIB
+              value: "100"
+            - name: EXPECTED_SHARDS
+              value: "33"
+            - name: MIN_TOTAL_BYTES
+              value: "60100000000"
+            - name: MAX_TOTAL_BYTES
+              value: "60300000000"
+            - name: WEIGHTS_BUCKET
+              value: qwen4-35b-a3b-model-weights-012345678901-us-east-1
+            - name: WEIGHTS_PREFIX
+              value: "qwen4-35b-a3b-fp8"
+            - name: AWS_REGION
+              value: "us-east-1"
+          volumeMounts:
+            - { name: models, mountPath: /models }
+          resources:
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { cpu: "4", memory: 8Gi }
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:nightly-2ef14f90f01ff9db39141c957f6935e6480ea898@sha256:2b0f027f0f18b1fe2c3ac6347d15e07d097fce95f00d3d9303efe3a35f8b7a03
+          command:
+            - bash
+            - -c
+            - |
+              set -euo pipefail
+              # max_pixels 196608 is 512x384, which caps each image at 192 tokens and sizes encoder profiling to it.
+              ARGS=(
+                /models/qwen4-35b-a3b-fp8
+                --served-model-name qwen4-35b-a3b
+                --trust-remote-code
+                --tensor-parallel-size 1
+                --kv-cache-dtype fp8
+                --attention-config '{"indexer_kv_dtype": "fp8"}'
+                --gpu-memory-utilization 0.95
+                --max-model-len 8192
+                --max-num-seqs 256
+                --compilation-config '{"max_decode_cudagraph_capture_requests": 256}'
+                --max-num-batched-tokens 16384
+                --stream-interval 10
+                --enable-chunked-prefill
+                --async-scheduling
+                --limit-mm-per-prompt '{"image": 1, "video": 0}'
+                --mm-processor-kwargs '{"max_pixels": 196608}'
+                --reasoning-parser qwen4
+                --default-chat-template-kwargs '{"enable_thinking": false}'
+                --no-enable-prefix-caching
+                --scheduling-policy fcfs
+                --port 8000
+              )
+              exec vllm serve "${ARGS[@]}"
+          ports:
+            - containerPort: 8000
+          env:
+            - name: INSTANCE_TYPE
+              value: "g7e.2xlarge"
+            - name: BENCH_CONFIG
+              value: "fp8-fp8kv-8k-seq256-thinkoff"
+            - name: HF_HOME
+              value: "/models/.hf-cache"
+            # Serves HTTP and tokenization from vLLM's Rust frontend instead of the Python API server.
+            - name: VLLM_USE_RUST_FRONTEND
+              value: "1"
+            - name: VLLM_LOGGING_LEVEL
+              value: "INFO"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+              memory: 56Gi
+            requests:
+              cpu: "4"
+              memory: 32Gi
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 15
+            failureThreshold: 240
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 30
+            failureThreshold: 6
+          volumeMounts:
+            - { name: models, mountPath: /models }
+            - { name: dshm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          emptyDir: { sizeLimit: 80Gi }
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 16Gi }
+      terminationGracePeriodSeconds: 120
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen4-vllm-g7e-2xl-fp8-8k-thinkoff
+spec:
+  type: ClusterIP
+  selector: { app: qwen4-vllm-g7e-2xl-fp8-8k-thinkoff }
+  ports:
+    - { protocol: TCP, port: 8000, targetPort: 8000 }
