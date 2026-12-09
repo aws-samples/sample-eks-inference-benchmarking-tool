@@ -19,8 +19,9 @@
 * Pass `--pod` explicitly whenever more than one vLLM pod shares the namespace.
 * Keep runbook claims in sync with the recipes they describe, and cite the field each one comes from.
 * Write every instruction a runbook needs into that runbook. Link to a file as a reference, never as a substitute for the steps. Cross-references also hide divergence: the FP8 runbook inherited a RAID0 launch template from the BF16 one that its recipes do not need.
-* Keep a runbook to its established sections and nothing else: `Capacity sizing`, `Before you begin`, `Quickstart`, `Throughput test`, `Latency test`, `Tear down`, `Settings`. Compare against a sibling runbook before adding a heading.
-* Make each Quickstart step one sentence followed by its command, around 10 to 15 words, saying what the step does and what it acts on, such as the claim, bucket or server. Do not cut it so far that the reader cannot tell what will happen. Skip conditions, GPU counts and caveats belong in `Settings` as bullets, never in the step or as prose between the steps.
+* Keep a runbook to its established sections and nothing else: `Capacity sizing`, `Before you begin`, `Quickstart`, `Throughput test`, `Latency test`, `Tear down`. Compare against a sibling runbook before adding a heading.
+* Before finishing any change, compare every new or edited doc, script and YAML with a sibling of the same kind, and match its format: headings and their order, step wording, header comments, placeholders, and the script template.
+* Make each Quickstart step one sentence followed by its command, around 10 to 15 words, saying what the step does and what it acts on, such as the claim, bucket or server. Do not cut it so far that the reader cannot tell what will happen. Keep skip conditions, GPU counts and caveats out of the step and out of prose between the steps.
 * Write each `Before you begin` bullet as one line: a bulleted markdown link whose text is an imperative phrase and whose target is the relative path, with at most a short parenthetical caveat. The linked file carries the explanation; the bullet does not.
 * Split a function once it needs a second `try`/`except` or a second conditional variable, and compose small named helpers instead. Each check in `verify_checkpoint.py` is its own function returning `(problems, notes)`, and `verify()` only concatenates them, so a new check is a new function rather than another branch.
 * Write each deploy-script step as a comment describing it, an `echo`, then the command. Use no `if`, loops, or guard blocks: `set -euo pipefail` already stops the script when a step fails, so a check is a plain command such as `kubectl logs ... | grep "Using AttentionBackendEnum.FLASHINFER backend"`. A long-running command may run in the background, but keep it to one tidy line.
@@ -58,6 +59,7 @@
 * Never start a long or costly run on your own after asking for a go/no-go. Wait for the answer.
 * Never report a diff before ruling out an extraction artifact. A jsonpath key containing dots silently produced empty files and three bogus mismatches.
 * Never write comments that record why something changed, compare a file with another, or restate obvious logic. "Identical to X except", "Treat results as their own labelled config" and "calibration is not bit-reproducible, so..." belong in a commit message or nowhere. A comment says what a non-obvious setting does.
+* Never add a `## Settings` section to a runbook.
 
 ## Runbook step wording
 
