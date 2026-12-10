@@ -8,6 +8,7 @@ Use any one of the following runbook recipes to get started. For additional flag
 | Instance | Precision | Attention backend | Node | GPUs | TP | Runbook |
 | -------- | --------- | ----------------- | ---- | ---- | -- | ------- |
 | `g7e.2xlarge` | FP8, FP8 KV cache | Auto | Single node, 1 replica, 256 sequences | 1 | 1 | [Runbook](./fp8-g7e.2xlarge-fp8kv-8k-seq256-thinkoff-runbook.md) |
+| `g7e.2xlarge` | FP8, FP8 KV cache | Auto, MTP | Single node, 1 replica, 93 sequences | 1 | 1 | [Runbook](./fp8-g7e.2xlarge-fp8kv-8k-seq93-mtp3-thinkoff-runbook.md) |
 
 ## Results
 
