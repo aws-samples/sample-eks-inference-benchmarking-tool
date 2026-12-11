@@ -80,7 +80,7 @@ If you do not already have a cluster, choose one of the following options to cre
    ./model-jobs/qwen4-35b-a3b/fp8-model-download.sh
    ```
 
-6. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type. **Note**: If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"` instead.
+6. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"` instead.
 
    ```bash
    ./scripts/provision-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"
