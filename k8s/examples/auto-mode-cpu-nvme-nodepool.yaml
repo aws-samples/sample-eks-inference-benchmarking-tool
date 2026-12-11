@@ -1,0 +1,60 @@
+#
+# EKS Auto Mode NodePool and NodeClass for staging very large model checkpoints (Kimi K3 ~1.5 TiB, and
+# any future repo of that scale) from Hugging Face into S3. The HF->S3 stager streams shards through
+# local scratch (download, upload, delete), so its working set is tens to hundreds of GiB. This pool
+# only selects instance types that carry enough local NVMe, and Auto Mode formats that NVMe as kubelet
+# ephemeral storage. Staging Jobs target it with nodeSelector workload: cpu-nvme. Nodes launch only
+# when a stage runs and scale to zero when idle.
+#
+# scripts/create-auto-mode-cluster.sh fills the placeholders and applies this. Do not kubectl apply it directly.
+# SUBSTITUTE: NODE_ROLE, CLUSTER_NAME and CLUSTER_SECURITY_GROUP (scripts/create-auto-mode-cluster.sh fills these).
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata:
+  name: bench-cpu-nvme
+spec:
+  role: NODE_ROLE
+  # eksctl puts the internal-elb role tag only on its private subnets, so nodes never land in a public one.
+  subnetSelectorTerms:
+    - tags: { alpha.eksctl.io/cluster-name: CLUSTER_NAME, kubernetes.io/role/internal-elb: "1" }
+  securityGroupSelectorTerms:
+    - id: CLUSTER_SECURITY_GROUP
+  # At or below the instance's NVMe size, so Auto Mode formats the instance store (RAID0 across several
+  # drives) for ephemeral storage and a staging Job's emptyDir scratch lands on NVMe.
+  ephemeralStorage:
+    size: 80Gi
+  advancedNetworking:
+    associatePublicIPAddress: false
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: bench-cpu-nvme
+spec:
+  template:
+    metadata:
+      labels:
+        workload: cpu-nvme
+    spec:
+      nodeClassRef: { group: eks.amazonaws.com, kind: NodeClass, name: bench-cpu-nvme }
+      requirements:
+        # On-demand: a Spot reclaim mid-stage would discard progress, though S3 lets a retry resume.
+        - { key: karpenter.sh/capacity-type, operator: In, values: [on-demand] }
+        - { key: kubernetes.io/arch, operator: In, values: [amd64] }
+        - { key: eks.amazonaws.com/instance-category, operator: In, values: [c, m] }
+        - { key: eks.amazonaws.com/instance-generation, operator: Gt, values: ["5"] }
+        # Only instance types whose local NVMe holds the stager's working set plus headroom. The value
+        # is in GiB, so Gt 1199 means at least 1200 GiB of instance-store NVMe (the `d` families).
+        - { key: eks.amazonaws.com/instance-local-nvme, operator: Gt, values: ["1199"] }
+      # Auto Mode caps a node's lifetime at 21 days, including the 24h termination grace period.
+      expireAfter: 480h
+  # A ceiling on the pool; one large staging node at a time is the normal case.
+  limits:
+    cpu: "192"
+  # Remove the node only once it is empty, so a stage is never evicted mid-run.
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+    # Never replace a node for a new Auto Mode AMI, which arrives about weekly and could land mid-run.
+    budgets:
+      - { nodes: "0", reasons: [Drifted] }

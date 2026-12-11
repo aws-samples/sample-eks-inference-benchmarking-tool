@@ -30,11 +30,17 @@ KV cache per layer per token is `(kv_lora_rank + qk_rope_head_dim) x bytes_per_e
 
 Derived from the 1,380,864-token pool this server actually allocated, divided by the context length. The deploy helper prints the live cache configuration on your hardware, and that value is the one to record.
 
+## Create a cluster
+
+If you do not already have a cluster, choose one of the following options to create one:
+
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
+
 ## Before you begin
 
 Complete the following tasks before you perform the steps in this runbook.
 
-- [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
 - [Purchase a p6-b300.48xlarge Capacity Block for ML](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-capacity-blocks.html)
 
 ## Quickstart
@@ -57,13 +63,13 @@ Complete the following tasks before you perform the steps in this runbook.
    pip install -e '.[tokenizer]'
    ```
 
-3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions.
+3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions. **Note:** If you created an EKS Auto Mode cluster, run `./scripts/install-prerequisites-auto-mode.sh` instead.
 
    ```bash
    ./scripts/install-prerequisites.sh
    ```
 
-4. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type.
+4. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"` instead.
 
    ```bash
    ./scripts/provision-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"
@@ -135,10 +141,17 @@ Open-loop (Poisson arrivals) capacity: the request rate the server sustains with
 ## Tear down
 
 ```bash
+# If using self-managed Karpenter
 kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
     -f vllm-recipes/glm-5.2/nvfp4-p6-b300.48xlarge.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-cb-p6-b300-48xlarge ec2nodeclass/bench-cb-p6-b300-48xlarge --ignore-not-found
+
+# If using EKS Auto Mode
+kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
+    -f vllm-recipes/glm-5.2/nvfp4-p6-b300.48xlarge.yaml --ignore-not-found
+kubectl --context "$EKS_CLUSTER_NAME" delete \
+    nodepool/bench-cb-p6-b300-48xlarge nodeclass/bench-cb-p6-b300-48xlarge --ignore-not-found
 ```
 
 Deleting the server leaves the node empty, and Karpenter scales it to zero.

@@ -25,11 +25,12 @@ KV cache per layer per token is `2 x kv_heads x head_dim x bytes_per_element`, w
 
 `legacy_corpus` sends 38 wire input tokens and asks for up to 150 output tokens, so 512 concurrent sequences hold under 100k tokens, about 5.1 GiB of KV. `--max-num-seqs 512`, not KV memory, caps the batch for this workload.
 
-## Before you begin
+## Create a cluster
 
-Create the following in the namespace you deploy into. Secrets and ConfigMaps are namespaced.
+If you do not already have a cluster, choose one of the following options to create one:
 
-- [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
 
 ## Quickstart
 
@@ -51,13 +52,13 @@ Create the following in the namespace you deploy into. Secrets and ConfigMaps ar
    pip install -e '.[tokenizer]'
    ```
 
-3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions.
+3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions. **Note:** If you created an EKS Auto Mode cluster, run `./scripts/install-prerequisites-auto-mode.sh` instead.
 
    ```bash
    ./scripts/install-prerequisites.sh
    ```
 
-4. Provision a GPU node pool with NVMe RAID0 for the instance type.
+4. Provision a GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity.sh "$INSTANCE_TYPE"` instead.
    ```bash
    ./scripts/provision-capacity.sh "$INSTANCE_TYPE"
    ```
@@ -130,9 +131,15 @@ Open-loop (Poisson arrivals) capacity: the request rate the server sustains with
 ## Tear down
 
 ```bash
+# If using self-managed Karpenter
 kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete -f vllm-recipes/qwen2.5-7b/fp8-g6e.12xlarge.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-g6e-12xlarge ec2nodeclass/bench-g6e-12xlarge --ignore-not-found
+
+# If using EKS Auto Mode
+kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete -f vllm-recipes/qwen2.5-7b/fp8-g6e.12xlarge.yaml --ignore-not-found
+kubectl --context "$EKS_CLUSTER_NAME" delete \
+    nodepool/bench-g6e-12xlarge nodeclass/bench-g6e-12xlarge --ignore-not-found
 ```
 
 Deleting the server leaves the node empty, and Karpenter scales it to zero.

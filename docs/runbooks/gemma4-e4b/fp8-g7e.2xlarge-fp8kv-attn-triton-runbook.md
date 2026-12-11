@@ -21,11 +21,12 @@ The pool is not the constraint. `chat_terse` sends 96 wire input tokens with a 3
 | **Context length** | 8,192 | `MAX_MODEL_LEN` |
 | **Memory fraction** | 0.90 | `GPU_MEM_UTIL` |
 
-## Before you begin
+## Create a cluster
 
-Complete the following tasks before you perform the steps in this runbook.
+If you do not already have a cluster, choose one of the following options to create one:
 
-- [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
 
 ## Quickstart
 
@@ -46,12 +47,12 @@ Complete the following tasks before you perform the steps in this runbook.
    pip install -e '.[tokenizer]'
    ```
 
-3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions.
+3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions. **Note:** If you created an EKS Auto Mode cluster, run `./scripts/install-prerequisites-auto-mode.sh` instead.
    ```bash
    ./scripts/install-prerequisites.sh
    ```
 
-4. Provision a GPU node pool with NVMe RAID0 for the instance type.
+4. Provision a GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity.sh "$INSTANCE_TYPE"` instead.
    ```bash
    ./scripts/provision-capacity.sh "$INSTANCE_TYPE"
    ```
@@ -68,14 +69,7 @@ Complete the following tasks before you perform the steps in this runbook.
    ./vllm-recipes/gemma4-e4b/fp8-g7e.2xlarge-fp8kv-attn-triton-deploy.sh
    ```
 
-2. Confirm the KV cache is FP8 and record the KV pool size.
-   ```bash
-   kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" exec \
-       deployment/gemma4-e4b-vllm-g7e-2xl-fp8kv-triton -c vllm -- \
-       sh -c "curl -s localhost:8000/metrics | grep 'vllm:cache_config_info'"
-   ```
-
-3. Generate the accuracy gate (.JSON) that the benchmark checks against.
+2. Generate the accuracy gate (.JSON) that the benchmark checks against.
    ```bash
    eks-bench capture-reference \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -86,7 +80,7 @@ Complete the following tasks before you perform the steps in this runbook.
        --out-dir docs/results
    ```
 
-4. Dry-run the exact in-cluster benchmark.
+3. Dry-run the exact in-cluster benchmark.
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -103,7 +97,7 @@ Complete the following tasks before you perform the steps in this runbook.
        --dry-run
    ```
 
-5. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. Each rep takes about an hour, so use `--reps 1` to run faster. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
+4. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. Each rep takes about an hour, so use `--reps 1` to run faster. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -136,10 +130,17 @@ Open-loop (Poisson arrivals) capacity: the request rate the server sustains with
 ## Tear down
 
 ```bash
+# If using self-managed Karpenter
 kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
     -f vllm-recipes/gemma4-e4b/fp8-g7e.2xlarge-fp8kv-attn-triton.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-g7e-2xlarge ec2nodeclass/bench-g7e-2xlarge --ignore-not-found
+
+# If using EKS Auto Mode
+kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
+    -f vllm-recipes/gemma4-e4b/fp8-g7e.2xlarge-fp8kv-attn-triton.yaml --ignore-not-found
+kubectl --context "$EKS_CLUSTER_NAME" delete \
+    nodepool/bench-g7e-2xlarge nodeclass/bench-g7e-2xlarge --ignore-not-found
 ```
 
 Deleting the server leaves the node empty, and Karpenter scales it to zero.

@@ -1,0 +1,58 @@
+#
+# EKS Auto Mode NodePool and NodeClass that launch GPU nodes only into one EC2 Capacity Block (or
+# On-Demand Capacity Reservation), with the local NVMe instance store formatted as ephemeral storage so
+# model weights stage onto NVMe rather than an EBS volume.
+#
+# Instance types in this repo that require a capacity block (AWS also supports others: the P6e-GB200,
+# P6-B200, P6-B300, P5en, P5e, P5, P4d families).
+#
+# scripts/provision-auto-mode-capacity-block.sh fills the placeholders and applies this. Do not kubectl apply it directly.
+# SUBSTITUTE: NODE_NAME, NODE_ROLE, CLUSTER_NAME, CLUSTER_SECURITY_GROUP, INSTANCE_TYPE, RESERVATION_ID (the script fills these).
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata:
+  name: NODE_NAME
+spec:
+  role: NODE_ROLE
+  # eksctl puts the internal-elb role tag only on its private subnets, so nodes never land in a public one.
+  subnetSelectorTerms:
+    - tags: { alpha.eksctl.io/cluster-name: CLUSTER_NAME, kubernetes.io/role/internal-elb: "1" }
+  securityGroupSelectorTerms:
+    - id: CLUSTER_SECURITY_GROUP
+  capacityReservationSelectorTerms:
+    - id: RESERVATION_ID
+  # At or below the instance's NVMe size, so Auto Mode formats the instance store for ephemeral storage
+  # and /models lands on NVMe.
+  ephemeralStorage:
+    size: 80Gi
+  advancedNetworking:
+    associatePublicIPAddress: false
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: NODE_NAME
+spec:
+  template:
+    spec:
+      nodeClassRef: { group: eks.amazonaws.com, kind: NodeClass, name: NODE_NAME }
+      requirements:
+        # "reserved" only: nothing launches outside the reservation, so no on-demand spill.
+        - { key: karpenter.sh/capacity-type, operator: In, values: [reserved] }
+        - { key: node.kubernetes.io/instance-type, operator: In, values: [INSTANCE_TYPE] }
+      taints:
+        - { key: nvidia.com/gpu, effect: NoSchedule }
+      # Auto Mode caps a node's lifetime at 21 days, including the 24h termination grace period.
+      expireAfter: 480h
+      # Finishes draining inside the 10 minutes Auto Mode has before an expiring Capacity Block's instances terminate.
+      terminationGracePeriod: 5m
+  # One node's worth of GPUs, so the pool stops at a single benchmark node; raise it for a multi-node run.
+  limits:
+    nvidia.com/gpu: GPU_LIMIT
+  # Remove the node only once it is empty, so a benchmark is never evicted mid-run.
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 1h
+    # Never replace a node for a new Auto Mode AMI, which arrives about weekly and could land mid-run.
+    budgets:
+      - { nodes: "0", reasons: [Drifted] }

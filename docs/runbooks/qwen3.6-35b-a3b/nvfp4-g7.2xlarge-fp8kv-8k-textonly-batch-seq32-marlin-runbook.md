@@ -26,9 +26,12 @@ The recipe assigns one complete model to the instance's single 32 GiB GPU and ad
 | Thinking | Disabled | `--default-chat-template-kwargs` |
 | Prefix caching | Disabled | `--no-enable-prefix-caching`; deploy checks `enable_prefix_caching="False"` |
 
-## Before you begin
+## Create a cluster
 
-- [Create an EKS cluster with Karpenter using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+If you do not already have a cluster, choose one of the following options to create one:
+
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
 
 ## Quickstart
 
@@ -48,12 +51,12 @@ The recipe assigns one complete model to the instance's single 32 GiB GPU and ad
    pip install -e '.[tokenizer]'
    ```
 
-3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions.
+3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions. **Note:** If you created an EKS Auto Mode cluster, run `./scripts/install-prerequisites-auto-mode.sh` instead.
    ```bash
    ./scripts/install-prerequisites.sh
    ```
 
-4. Install the Pod Identity Agent and grant the `qwen3-6-35b-a3b-bench` ServiceAccount S3 access.
+4. Install the Pod Identity Agent and grant the `qwen3-6-35b-a3b-bench` ServiceAccount S3 access. **Note:** EKS Auto Mode already includes the Pod Identity Agent, so on an Auto Mode cluster this script only creates the IAM role, S3 grant and ServiceAccount association.
    ```bash
    ./scripts/setup-pod-identity.sh qwen3-6-35b-a3b-bench
    ```
@@ -63,7 +66,7 @@ The recipe assigns one complete model to the instance's single 32 GiB GPU and ad
    ./model-jobs/qwen3.6-35b-a3b/nvfp4-model-download.sh
    ```
 
-6. Provision a GPU node pool with NVMe RAID0 for the instance type.
+6. Provision a GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity.sh "$INSTANCE_TYPE"` instead.
    ```bash
    ./scripts/provision-capacity.sh "$INSTANCE_TYPE"
    ```
@@ -160,10 +163,17 @@ Run more than one replica by adding `g7.2xlarge` instances, one replica per inst
 ## Tear down
 
 ```bash
+# If using self-managed Karpenter
 kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
     -f vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.2xlarge-fp8kv-8k-textonly-batch-seq32-marlin.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-g7-2xlarge ec2nodeclass/bench-g7-2xlarge --ignore-not-found
+
+# If using EKS Auto Mode
+kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
+    -f vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.2xlarge-fp8kv-8k-textonly-batch-seq32-marlin.yaml --ignore-not-found
+kubectl --context "$EKS_CLUSTER_NAME" delete \
+    nodepool/bench-g7-2xlarge nodeclass/bench-g7-2xlarge --ignore-not-found
 ```
 
 ## Settings

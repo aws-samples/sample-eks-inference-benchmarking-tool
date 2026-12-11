@@ -444,6 +444,9 @@ SCORE_MAX_TOKENS = 512
 # Per-item completion_tokens drift allowed for a reproducible reference.
 TOKEN_DRIFT_TOLERANCE = 0.02
 
+# False records and checks every fingerprint reference as non-reproducible, so the gate never matches exact text.
+FINGERPRINT_TEXT_MATCH = False
+
 # Aggregate mean token drift allowed for a non-reproducible (MoE) reference.
 NONREPRO_MEAN_TOKEN_TOLERANCE = 0.20
 

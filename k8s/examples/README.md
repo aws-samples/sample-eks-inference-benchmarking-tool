@@ -35,6 +35,11 @@ Model ids like `Qwen/Qwen2.5-7B-Instruct` are real values and are left as-is, so
 | File | Kind | Purpose |
 |---|---|---|
 | `eksctl-cluster.yaml` | ClusterConfig | EKS cluster with the add-ons a GPU benchmark needs, and a CPU node group only |
+| `eksctl-auto-mode-cluster.yaml` | ClusterConfig | EKS Auto Mode cluster with no add-ons and no node groups |
+| `auto-mode-cpu-nodepool.yaml` | NodeClass + NodePool | Auto Mode CPU pool `bench-cpu` for the benchmark client and unpinned Jobs |
+| `auto-mode-cpu-nvme-nodepool.yaml` | NodeClass + NodePool | Auto Mode CPU pool `bench-cpu-nvme` with large local NVMe for huge-checkpoint staging |
+| `auto-mode-gpu-nodepool.yaml` | NodeClass + NodePool | Auto Mode GPU pool of one instance type, with `/models` on NVMe |
+| `auto-mode-capacity-block-nodepool.yaml` | NodeClass + NodePool | Auto Mode GPU pool that launches only into one Capacity Block or ODCR |
 | `eksctl-nodegroup-gpu-spot.yaml` | ClusterConfig | Single-node Spot GPU group with node-local weights, several AZs |
 | `persistentvolume-fsx-lustre.yaml` | PersistentVolume + PersistentVolumeClaim | Bind an FSx for Lustre filesystem and claim it as `fsx-pvc` |
 | `configmap-vllm-sitecustomize.yaml` | ConfigMap | The runtime patch the `vllm:0.21.0` interconnect-study experiments mount |
@@ -62,6 +67,31 @@ export EKS_CLUSTER_NAME=my-cluster
 ```
 
 eksctl selects the availability zones. If your GPU capacity is confined to one zone, add an `availabilityZones` list that includes it to the file before running, since the control plane spans only the zones it is given and a zone missing here cannot be used later.
+
+### `eksctl-auto-mode-cluster.yaml`
+
+This cluster runs EKS Auto Mode, so AWS manages the components the Karpenter cluster installs itself. It needs no add-on, no node group and no OIDC provider:
+
+- Compute: Karpenter-based autoscaling with the `karpenter.sh/v1` NodePool and `eks.amazonaws.com/v1` NodeClass APIs, including Capacity Block and ODCR targeting.
+- Networking and DNS: pod networking, kube-proxy and a node-local CoreDNS, in place of the `vpc-cni`, `kube-proxy` and `coredns` add-ons.
+- Storage: the EBS CSI driver, and NVMe instance-store setup for ephemeral storage.
+- Credentials: the Pod Identity Agent on every node.
+- GPUs: the NVIDIA driver, container toolkit and device plugin, plus the Neuron and EFA device plugins.
+- Node health: the node monitoring agent and auto repair.
+
+`scripts/create-auto-mode-cluster.sh` fills `CLUSTER_NAME`, `AWS_REGION` and `AVAILABILITY_ZONES` from `EKS_CLUSTER_NAME`, `AWS_REGION` and the region's standard zones and runs eksctl, creating the cluster only when it does not already exist. It then applies `auto-mode-cpu-nodepool.yaml` and `auto-mode-cpu-nvme-nodepool.yaml` and waits for both pools to become ready:
+
+```bash
+export AWS_REGION=us-east-2
+export EKS_CLUSTER_NAME=my-cluster
+./scripts/create-auto-mode-cluster.sh
+```
+
+Add GPU capacity with `scripts/provision-auto-mode-capacity.sh <instance-type>`, or `scripts/provision-auto-mode-capacity-block.sh <instance-type> <reservation-id>` for a Capacity Block or ODCR. Runbooks on this cluster run `scripts/install-prerequisites-auto-mode.sh` as Quickstart step 3. It configures the context, namespace and `hf-token` Secret and confirms Auto Mode, and it installs no NVIDIA device plugin because Auto Mode provides one.
+
+Every Auto Mode NodeClass reuses the node role eksctl creates for the built-in `system` pool, attaches the cluster security group, and selects subnets by eksctl's `alpha.eksctl.io/cluster-name` and `kubernetes.io/role/internal-elb` tags, which only its private subnets carry. Nodes get no public IP. Keep each GPU NodeClass's `ephemeralStorage.size` at or below the instance's NVMe size in GB. Auto Mode then formats the NVMe for ephemeral storage, so `/models` lands on it; a larger size makes Auto Mode use an EBS volume instead.
+
+Do not apply `job-node-driver-fix.yaml`, `daemonset-nvidia-open-driver.yaml` or `nodeconfig-local-nvme-raid0.yaml` on Auto Mode, and do not run `scripts/install-efa-device-plugin.sh` or `scripts/patch-efa-plugin.sh`. Auto Mode nodes have a read-only root filesystem and already carry what those files install. Runbooks that use `fsx-pvc` still need the FSx for Lustre CSI driver, which Auto Mode does not provide.
 
 ### Discover GPU capacity before creating node groups
 

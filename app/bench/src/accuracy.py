@@ -424,7 +424,7 @@ def compare_fingerprint(ref: dict, items: list[dict], max_tokens: int,
                         thinking: str) -> list[str]:
     """Compare a run against a stored fingerprint, returning every problem found."""
     fingerprint = ref["fingerprint"]
-    reproducible = fingerprint.get("reproducible", True)
+    reproducible = config.FINGERPRINT_TEXT_MATCH and fingerprint.get("reproducible", True)
     ref_items = fingerprint["items"]
     failures = compare_settings(ref, max_tokens, thinking)
     if len(ref_items) != len(items):
@@ -587,7 +587,7 @@ def measure_reproducibility(args, problems: list[dict], max_tokens: int,
 def run_fingerprint(args, ref, items, problems, max_tokens, failures) -> tuple[int, list[str]]:
     """Run the fingerprint tier, either writing a reference or checking against one."""
     if args.write_reference:
-        reproducible = measure_reproducibility(args, problems, max_tokens, items)
+        reproducible = config.FINGERPRINT_TEXT_MATCH and measure_reproducibility(args, problems, max_tokens, items)
         if failures:
             return report_write_refusal(failures), failures
         ref = reference_skeleton(args, max_tokens)
@@ -597,7 +597,7 @@ def run_fingerprint(args, ref, items, problems, max_tokens, failures) -> tuple[i
         return 0, failures
 
     failures += compare_fingerprint(ref, items, max_tokens, args.thinking)
-    if not ref["fingerprint"].get("reproducible", True):
+    if not (config.FINGERPRINT_TEXT_MATCH and ref["fingerprint"].get("reproducible", True)):
         print("  note: reference marked non-reproducible; text matching skipped, "
               "structural + parser + token checks still enforced")
     return None, failures

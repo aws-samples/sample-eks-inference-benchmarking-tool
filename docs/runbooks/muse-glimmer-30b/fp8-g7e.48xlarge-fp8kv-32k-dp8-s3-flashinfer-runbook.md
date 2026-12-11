@@ -24,11 +24,17 @@ Muse-Glimmer-30B is dense and its KV cache is light. 2 KV heads at head size 128
 | **Max sequences** | 64 per replica | `MAX_NUM_SEQS` |
 | **Memory fraction** | 0.95 | `GPU_MEM_UTIL` |
 
+## Create a cluster
+
+If you do not already have a cluster, choose one of the following options to create one:
+
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
+
 ## Before you begin
 
 Complete the following tasks before you perform the steps in this runbook.
 
-- [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
 - [Install the FSx CSI driver and create the `fsx-pvc` claim](../../../k8s/examples/README.md#creating-the-weights-filesystem)
 
 ## Quickstart
@@ -49,22 +55,22 @@ Complete the following tasks before you perform the steps in this runbook.
    pip install -e '.[tokenizer]'
    ```
 
-3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions.
+3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions. **Note:** If you created an EKS Auto Mode cluster, run `./scripts/install-prerequisites-auto-mode.sh` instead.
    ```bash
    ./scripts/install-prerequisites.sh
    ```
 
-4. Provision a GPU node pool with NVMe RAID0 for the instance type.
+4. Provision a GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity.sh "$INSTANCE_TYPE"` instead.
    ```bash
    ./scripts/provision-capacity.sh "$INSTANCE_TYPE"
    ```
 
-5. Provision an on-demand GPU node pool with NVMe RAID0 for the quantizer.
+5. Provision an on-demand GPU node pool with NVMe RAID0 for the quantizer. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity.sh g7e.2xlarge` instead.
    ```bash
    ./scripts/provision-capacity.sh g7e.2xlarge
    ```
 
-6. Install the Pod Identity Agent and grant the `muse-glimmer-30b-bench` ServiceAccount S3 access.
+6. Install the Pod Identity Agent and grant the `muse-glimmer-30b-bench` ServiceAccount S3 access. **Note:** EKS Auto Mode already includes the Pod Identity Agent, so on an Auto Mode cluster this script only creates the IAM role, S3 grant and ServiceAccount association.
    ```bash
    ./scripts/setup-pod-identity.sh muse-glimmer-30b-bench
    ```
@@ -151,12 +157,21 @@ Open-loop (Poisson arrivals) capacity: the request rate the server sustains with
 ## Tear down
 
 ```bash
+# If using self-managed Karpenter
 kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
     -f vllm-recipes/muse-glimmer-30b/fp8-g7e.48xlarge-fp8kv-32k-dp8-s3-flashinfer.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-g7e-48xlarge ec2nodeclass/bench-g7e-48xlarge --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-g7e-2xlarge ec2nodeclass/bench-g7e-2xlarge --ignore-not-found
+
+# If using EKS Auto Mode
+kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
+    -f vllm-recipes/muse-glimmer-30b/fp8-g7e.48xlarge-fp8kv-32k-dp8-s3-flashinfer.yaml --ignore-not-found
+kubectl --context "$EKS_CLUSTER_NAME" delete \
+    nodepool/bench-g7e-48xlarge nodeclass/bench-g7e-48xlarge --ignore-not-found
+kubectl --context "$EKS_CLUSTER_NAME" delete \
+    nodepool/bench-g7e-2xlarge nodeclass/bench-g7e-2xlarge --ignore-not-found
 ```
 
 Deleting the server leaves the node empty, and Karpenter scales both the serving and quantize pools to zero. The checkpoint in S3 survives, so a later run skips weights staging in previous steps.

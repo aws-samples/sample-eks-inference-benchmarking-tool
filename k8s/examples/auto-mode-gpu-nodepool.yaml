@@ -1,0 +1,55 @@
+#
+# EKS Auto Mode NodePool and NodeClass for a benchmarking GPU node of one instance type. Auto Mode
+# formats the local NVMe instance store as kubelet ephemeral storage, so a recipe's emptyDir at /models
+# stages weights on NVMe rather than an EBS volume. Auto Mode supplies the NVIDIA driver and device
+# plugin on the node. Nodes launch only when a pod needs them and scale to zero when idle, so applying
+# this creates no servers and costs nothing until a benchmark runs.
+#
+# scripts/provision-auto-mode-capacity.sh fills the placeholders and applies this. Do not kubectl apply it directly.
+# SUBSTITUTE: NODE_NAME, NODE_ROLE, CLUSTER_NAME, CLUSTER_SECURITY_GROUP, INSTANCE_TYPE, CAPACITY_TYPE (the script fills these).
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata:
+  name: NODE_NAME
+spec:
+  role: NODE_ROLE
+  # eksctl puts the internal-elb role tag only on its private subnets, so nodes never land in a public one.
+  subnetSelectorTerms:
+    - tags: { alpha.eksctl.io/cluster-name: CLUSTER_NAME, kubernetes.io/role/internal-elb: "1" }
+  securityGroupSelectorTerms:
+    - id: CLUSTER_SECURITY_GROUP
+  # At or below the instance's NVMe size, so Auto Mode formats the instance store for ephemeral storage
+  # and /models lands on NVMe.
+  ephemeralStorage:
+    size: 80Gi
+  advancedNetworking:
+    associatePublicIPAddress: false
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: NODE_NAME
+spec:
+  template:
+    metadata:
+      labels:
+        workload: gpu
+    spec:
+      nodeClassRef: { group: eks.amazonaws.com, kind: NodeClass, name: NODE_NAME }
+      requirements:
+        - { key: karpenter.sh/capacity-type, operator: In, values: [CAPACITY_TYPE] }
+        - { key: node.kubernetes.io/instance-type, operator: In, values: [INSTANCE_TYPE] }
+      taints:
+        - { key: nvidia.com/gpu, effect: NoSchedule }
+      # Auto Mode caps a node's lifetime at 21 days, including the 24h termination grace period.
+      expireAfter: 480h
+  # One node's worth of GPUs, so the pool stops at a single benchmark node; raise it for a multi-node run.
+  limits:
+    nvidia.com/gpu: GPU_LIMIT
+  # Remove the node only once it is empty, so a benchmark is never evicted mid-run.
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+    # Never replace a node for a new Auto Mode AMI, which arrives about weekly and could land mid-run.
+    budgets:
+      - { nodes: "0", reasons: [Drifted] }
