@@ -56,12 +56,12 @@ Complete the following tasks before you perform the steps in this runbook.
    pip install -e '.[tokenizer]'
    ```
 
-3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions.
+3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions. **Note:** If you created an EKS Auto Mode cluster, run `./scripts/install-prerequisites-auto-mode.sh` instead.
    ```bash
    ./scripts/install-prerequisites.sh
    ```
 
-4. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type.
+4. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"` instead.
    ```bash
    ./scripts/provision-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"
    ```
@@ -78,13 +78,7 @@ Complete the following tasks before you perform the steps in this runbook.
    ./vllm-recipes/gemma4-e4b/fp8-p5.4xlarge-fp8kv-attn-triton-deploy.sh
    ```
 
-2. Confirm `/models` is on the NVMe RAID0 array, not the EBS root volume.
-   ```bash
-   kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" exec \
-       deployment/gemma4-e4b-vllm-p5-4xl-fp8kv-triton -c vllm -- df -h /models
-   ```
-
-3. Generate the accuracy gate (.JSON) that the benchmark checks against.
+2. Generate the accuracy gate (.JSON) that the benchmark checks against.
    ```bash
    eks-bench capture-reference \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -95,7 +89,7 @@ Complete the following tasks before you perform the steps in this runbook.
        --out-dir docs/results
    ```
 
-4. Dry-run the exact in-cluster benchmark.
+3. Dry-run the exact in-cluster benchmark.
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -110,7 +104,7 @@ Complete the following tasks before you perform the steps in this runbook.
        --dry-run
    ```
 
-5. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. Each rep takes about an hour, so use `--reps 1` to run faster. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
+4. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. Each rep takes about an hour, so use `--reps 1` to run faster. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -141,10 +135,17 @@ Open-loop (Poisson arrivals) capacity: the request rate the server sustains with
 ## Tear down
 
 ```bash
+# If using self-managed Karpenter
 kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
     -f vllm-recipes/gemma4-e4b/fp8-p5.4xlarge-fp8kv-attn-triton.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-cb-p5-4xlarge ec2nodeclass/bench-cb-p5-4xlarge --ignore-not-found
+
+# If using EKS Auto Mode
+kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
+    -f vllm-recipes/gemma4-e4b/fp8-p5.4xlarge-fp8kv-attn-triton.yaml --ignore-not-found
+kubectl --context "$EKS_CLUSTER_NAME" delete \
+    nodepool/bench-cb-p5-4xlarge nodeclass/bench-cb-p5-4xlarge --ignore-not-found
 ```
 
 Deleting the server leaves the node empty, and Karpenter scales it to zero.

@@ -51,17 +51,17 @@ If you do not already have a cluster, choose one of the following options to cre
    pip install -e '.[tokenizer]'
    ```
 
-3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions.
+3. Configure the EKS context and namespace, install the NVIDIA device plugin, create the `hf-token` secret, and grant ECR push permissions. **Note:** If you created an EKS Auto Mode cluster, run `./scripts/install-prerequisites-auto-mode.sh` instead.
    ```bash
    ./scripts/install-prerequisites.sh
    ```
 
-4. Provision a GPU node pool with NVMe RAID0 for the instance type.
+4. Provision a GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity.sh "$INSTANCE_TYPE"` instead.
    ```bash
    ./scripts/provision-capacity.sh "$INSTANCE_TYPE"
    ```
 
-5. Install the Pod Identity Agent and grant the `mistral-large-3-bench` ServiceAccount S3 access.
+5. Install the Pod Identity Agent and grant the `mistral-large-3-bench` ServiceAccount S3 access. **Note:** EKS Auto Mode already includes the Pod Identity Agent, so on an Auto Mode cluster this script only creates the IAM role, S3 grant and ServiceAccount association.
    ```bash
    ./scripts/setup-pod-identity.sh mistral-large-3-bench
    ```
@@ -78,13 +78,7 @@ If you do not already have a cluster, choose one of the following options to cre
    ./vllm-recipes/mistral-large-3/fp8-p5en.48xlarge-deploy.sh
    ```
 
-2. Confirm `/models` is on the NVMe RAID0 array, not the EBS root volume.
-   ```bash
-   kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" exec deployment/mistral-large-3-vllm-p5en \
-       --container vllm -- df -h /models
-   ```
-
-3. Warm up the server with one unrecorded benchmark run, saved outside `docs/results`.
+2. Warm up the server with one unrecorded benchmark run, saved outside `docs/results`.
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -99,7 +93,7 @@ If you do not already have a cluster, choose one of the following options to cre
        --reps 1
    ```
 
-4. Generate the accuracy gate (.JSON) that the benchmark checks against.
+3. Generate the accuracy gate (.JSON) that the benchmark checks against.
    ```bash
    eks-bench capture-reference \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -110,7 +104,7 @@ If you do not already have a cluster, choose one of the following options to cre
        --out-dir docs/results
    ```
 
-5. Dry-run the exact in-cluster benchmark.
+4. Dry-run the exact in-cluster benchmark.
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -125,7 +119,7 @@ If you do not already have a cluster, choose one of the following options to cre
        --dry-run
    ```
 
-6. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. Each rep takes about an hour, so use `--reps 1` to run faster. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
+5. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. Each rep takes about an hour, so use `--reps 1` to run faster. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -156,10 +150,17 @@ Open-loop (Poisson arrivals) capacity: the request rate the server sustains with
 ## Tear down
 
 ```bash
+# If using self-managed Karpenter
 kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
     -f vllm-recipes/mistral-large-3/fp8-p5en.48xlarge.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-p5en-48xlarge ec2nodeclass/bench-p5en-48xlarge --ignore-not-found
+
+# If using EKS Auto Mode
+kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
+    -f vllm-recipes/mistral-large-3/fp8-p5en.48xlarge.yaml --ignore-not-found
+kubectl --context "$EKS_CLUSTER_NAME" delete \
+    nodepool/bench-p5en-48xlarge nodeclass/bench-p5en-48xlarge --ignore-not-found
 ```
 
 Deleting the server leaves the node empty, and Karpenter scales it to zero. The checkpoint in S3 survives, so a later run skips weights staging in previous steps.
