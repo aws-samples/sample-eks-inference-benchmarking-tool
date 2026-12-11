@@ -21,11 +21,12 @@ The pool is not the constraint. `chat_terse` sends 96 wire input tokens with a 3
 | **Context length** | 8,192 | `MAX_MODEL_LEN` |
 | **Memory fraction** | 0.90 | `GPU_MEM_UTIL` |
 
-## Before you begin
+## Create a cluster
 
-Complete the following tasks before you perform the steps in this runbook.
+If you do not already have a cluster, choose one of the following options to create one:
 
-- [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
 
 ## Quickstart
 

@@ -25,11 +25,12 @@ KV cache per layer per token is `2 x kv_heads x head_dim x bytes_per_element`, w
 
 `legacy_corpus` sends 38 wire input tokens and asks for up to 150 output tokens, so 512 concurrent sequences hold under 100k tokens, about 5.1 GiB of KV. `--max-num-seqs 512`, not KV memory, caps the batch for this workload.
 
-## Before you begin
+## Create a cluster
 
-Create the following in the namespace you deploy into. Secrets and ConfigMaps are namespaced.
+If you do not already have a cluster, choose one of the following options to create one:
 
-- [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
 
 ## Quickstart
 

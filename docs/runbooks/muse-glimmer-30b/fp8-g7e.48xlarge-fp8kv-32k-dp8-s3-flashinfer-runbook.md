@@ -24,11 +24,17 @@ Muse-Glimmer-30B is dense and its KV cache is light. 2 KV heads at head size 128
 | **Max sequences** | 64 per replica | `MAX_NUM_SEQS` |
 | **Memory fraction** | 0.95 | `GPU_MEM_UTIL` |
 
+## Create a cluster
+
+If you do not already have a cluster, choose one of the following options to create one:
+
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
+
 ## Before you begin
 
 Complete the following tasks before you perform the steps in this runbook.
 
-- [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
 - [Install the FSx CSI driver and create the `fsx-pvc` claim](../../../k8s/examples/README.md#creating-the-weights-filesystem)
 
 ## Quickstart

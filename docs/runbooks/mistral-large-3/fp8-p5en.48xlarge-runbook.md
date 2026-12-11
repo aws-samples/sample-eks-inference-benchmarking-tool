@@ -26,11 +26,12 @@ Mistral Large 3 is a mixture-of-experts model with multi-head latent attention (
 | **Memory fraction** | 0.90 | `GPU_MEM_UTIL` |
 | **Stream interval** | 10 tokens | `STREAM_INTERVAL` |
 
-## Before you begin
+## Create a cluster
 
-Complete the following tasks before you perform the steps in this runbook.
+If you do not already have a cluster, choose one of the following options to create one:
 
-- [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS cluster with **self-managed Karpenter** using `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Create an EKS **Auto Mode** cluster using `./scripts/create-auto-mode-cluster.sh`](../../../scripts/create-auto-mode-cluster.sh)
 
 ## Quickstart
 
