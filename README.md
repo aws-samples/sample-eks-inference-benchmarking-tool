@@ -28,6 +28,7 @@ Each capability names the tool it is built on. This repo does not reimplement wh
 
 - [Install Python 3.10+](https://www.python.org/downloads/)
 - [Create an EKS cluster with Karpenter with `./scripts/create-cluster.sh`](../../../scripts/create-cluster.sh)
+- [Or create an EKS Auto Mode cluster with `./scripts/create-auto-mode-cluster.sh`](./scripts/create-auto-mode-cluster.sh)
 - [Get a Hugging Face token](https://huggingface.co/settings/tokens) (read-only access)
 
 ## Quickstart
