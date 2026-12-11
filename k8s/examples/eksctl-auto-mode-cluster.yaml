@@ -1,0 +1,25 @@
+#
+# eksctl cluster for GPU benchmarking with EKS Auto Mode. scripts/create-auto-mode-cluster.sh fills the
+# placeholders with your cluster name and region and runs eksctl; do not pass this file to eksctl
+# directly. Auto Mode manages compute, networking, DNS, block storage, the Pod Identity Agent and the
+# NVIDIA driver and device plugin, so no add-on, node group or Karpenter install is listed. Add GPU
+# capacity afterwards with scripts/provision-auto-mode-capacity.sh, not here.
+#
+# SUBSTITUTE: CLUSTER_NAME, AWS_REGION and AVAILABILITY_ZONES (scripts/create-auto-mode-cluster.sh fills these).
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  name: CLUSTER_NAME
+  region: AWS_REGION
+  version: "1.37"
+# Span every standard AZ in the region, so a Capacity Block in any of the region's zones has a subnet
+# in its AZ for Auto Mode to launch into. scripts/create-auto-mode-cluster.sh fills this from the live AZ list.
+availabilityZones: AVAILABILITY_ZONES
+autoModeConfig:
+  enabled: true
+  # The system pool makes eksctl create the Auto Mode node role and its access entry, which the
+  # benchmark NodeClasses reuse. It is tainted CriticalAddonsOnly and launches nothing while idle.
+  nodePools: [system]
+# Auto Mode runs VPC CNI, kube-proxy, CoreDNS and the EBS CSI driver on each node, so eksctl installs none.
+addonsConfig:
+  disableDefaultAddons: true

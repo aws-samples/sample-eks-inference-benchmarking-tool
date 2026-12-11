@@ -1,0 +1,63 @@
+#
+# The GPUs are still what the benchmark measures. The vLLM server runs on the GPU node and does all the
+# GPU work (TTFT, tokens/sec, throughput); the client here is only the load generator, sending HTTP
+# requests and timing the responses, and does no GPU work. Running it on a CPU node changes where the
+# requests come from, not what they hit: every request still travels to the GPU server and exercises the
+# GPUs. Separating them removes the CPU and NIC contention that a GPU-node client would add to the very
+# numbers under test, so the GPU figures come out cleaner, not diminished.
+#
+# EKS Auto Mode NodePool and NodeClass for the in-cluster benchmark client. `main.py launch` runs the
+# load generator as a Job pinned to this pool (nodeSelector workload: cpu) requesting 8 CPU and no GPU,
+# so the client always runs on its own CPU node and never shares the serving node's CPU or NIC. Auto Mode
+# launches one on-demand node when a run starts and scales it to zero when the run ends. The node is
+# sized to fit the Job, so an instance with fewer than 8 allocatable CPU is never chosen. scripts/
+# create-auto-mode-cluster.sh applies this once per cluster, so no runbook needs a benchmark-client node step.
+#
+# SUBSTITUTE: NODE_ROLE, CLUSTER_NAME and CLUSTER_SECURITY_GROUP (scripts/create-auto-mode-cluster.sh fills
+# these). Do not kubectl apply it directly.
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata:
+  name: bench-cpu
+spec:
+  role: NODE_ROLE
+  # eksctl puts the internal-elb role tag only on its private subnets, so nodes never land in a public one.
+  subnetSelectorTerms:
+    - tags: { alpha.eksctl.io/cluster-name: CLUSTER_NAME, kubernetes.io/role/internal-elb: "1" }
+  securityGroupSelectorTerms:
+    - id: CLUSTER_SECURITY_GROUP
+  # Ephemeral storage for Jobs that set no nodeSelector, such as the HF-to-S3 download with its 80Gi limit.
+  ephemeralStorage:
+    size: 200Gi
+  advancedNetworking:
+    associatePublicIPAddress: false
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: bench-cpu
+spec:
+  template:
+    metadata:
+      labels:
+        workload: cpu
+    spec:
+      nodeClassRef: { group: eks.amazonaws.com, kind: NodeClass, name: bench-cpu }
+      requirements:
+        # On-demand: a Spot reclaim mid-benchmark would discard the run.
+        - { key: karpenter.sh/capacity-type, operator: In, values: [on-demand] }
+        - { key: kubernetes.io/arch, operator: In, values: [amd64] }
+        - { key: eks.amazonaws.com/instance-category, operator: In, values: [c, m] }
+        - { key: eks.amazonaws.com/instance-generation, operator: Gt, values: ["5"] }
+      # Auto Mode caps a node's lifetime at 21 days, including the 24h termination grace period.
+      expireAfter: 480h
+  # A ceiling on the pool, enough for a few concurrent client Jobs; raise it for parallel runs.
+  limits:
+    cpu: "64"
+  # Remove the node only once it is empty, so a benchmark is never evicted mid-run.
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+    # Never replace a node for a new Auto Mode AMI, which arrives about weekly and could land mid-run.
+    budgets:
+      - { nodes: "0", reasons: [Drifted] }
