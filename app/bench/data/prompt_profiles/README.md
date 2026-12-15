@@ -28,6 +28,7 @@ Result, excluding the declared duplicates below: **zero prompt pairs share more 
 
 | profile | prompts | nominal in | out | use case |
 | ------- | ------- | ---------- | --- | -------- |
+| `medium_context_concise` | 35 | 2000 | 200 | controlled medium-context requests with concise answers, extraction, routing, summaries, or tool decisions |
 | `chat_short` | 32 | 128 | 512 | single-turn question, no history |
 | `chat_typical` | 32 | 512 | 1024 | conversational turn with short history |
 | `coding_completion` | 24 | 2048 | 256 | inline completion, surrounding file as context |

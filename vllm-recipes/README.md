@@ -12,6 +12,12 @@ Every recipe passes `--no-enable-prefix-caching`, so its benchmarks measure unca
 |:---|:---|:---|:---|:---|:---|:---|:---|:---|
 | [Runbook](../docs/runbooks/glm-5.2/nvfp4-p6-b300.48xlarge-runbook.md) | `p6-b300.48xlarge` | NVFP4 | 16-bit | Auto | 8x B300 | TP8 | Deployment, Service | Upstream vLLM |
 
+### GLM-5.3-Flash
+
+| Runbook | Instance | Weights Precision | KV Precision | Attention backend | GPUs | Parallelism | Kubernetes resources | Image |
+|:---|:---|:---|:---|:---|:---|:---|:---|:---|
+| [Runbook](../docs/runbooks/glm-5.3-flash/fp8-p6-b300.48xlarge-fp8kv-8k-tp2-dp4-flashinfer-runbook.md) | `p6-b300.48xlarge` | FP8 | FP8 | `FLASHINFER_MLA_SPARSE` | 8x B300 | TP2 × DP4, 128 sequences per replica | Deployment, Service | Upstream vLLM |
+
 ### Kimi K3
 
 | Runbook | Instance | Weights Precision | KV Precision | Attention backend | GPUs | Parallelism | Kubernetes resources | Image |
