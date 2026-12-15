@@ -1,6 +1,6 @@
 # Prompt token counts
 
-Each JSON (schema prompt-profile-tokens/v2) carries the model id, capture time, the exact measured_with library versions, a tolerance, and a profiles block. For every profile (chat_short, chat_typical, coding_assistant, coding_completion, coding_repo_context, legacy_corpus, legacy_reasoning, rag_document) it stores:
+Each JSON (schema prompt-profile-tokens/v2) carries the model id, capture time, the exact `measured_with` library versions, a tolerance, and a profiles block. A model-specific file may also record the exact tokenizer revision. For every measured profile, including `medium_context_concise`, it stores:
 
 | | |
 |---|---|

@@ -1,0 +1,139 @@
+# GLM-5.3-Flash native FP8 with FP8 KV on one p6-b300.48xlarge: four TP2 replicas,
+# 8k context, FlashInfer sparse MLA, text-only input, and expert parallelism disabled.
+# SUBSTITUTE: WEIGHTS_BUCKET, AWS_REGION, and the ServiceAccount.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: glm53-vllm-b300-fp8kv-8k-tp2-dp4-flashinfer
+  labels: { app: glm53-vllm-b300-fp8kv-8k-tp2-dp4-flashinfer }
+spec:
+  progressDeadlineSeconds: 7200
+  replicas: 4
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: glm53-vllm-b300-fp8kv-8k-tp2-dp4-flashinfer }
+  template:
+    metadata:
+      labels: { app: glm53-vllm-b300-fp8kv-8k-tp2-dp4-flashinfer }
+    spec:
+      serviceAccountName: glm-5-3-flash-bench
+      nodeSelector:
+        node.kubernetes.io/instance-type: p6-b300.48xlarge
+        karpenter.sh/nodepool: bench-cb-p6-b300-48xlarge
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: fetch-weights
+          image: public.ecr.aws/aws-cli/aws-cli:latest
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              D=/models/glm-5.3-flash-fp8
+              available_gib=$(df -Pk /models | awk 'NR==2 {print int($4/1048576)}')
+              echo "model storage has ${available_gib} GiB free"
+              test "$available_gib" -ge "$MIN_FREE_GIB" || { echo "FATAL: /models is not the NVMe array" >&2; exit 1; }
+              aws configure set default.s3.max_concurrent_requests 32
+              echo "weights sync start $(date -u)"
+              aws s3 sync "s3://${WEIGHTS_BUCKET}/${WEIGHTS_PREFIX}/" "$D/" --region "${AWS_REGION}" --only-show-errors
+              shards=$(find "$D" -maxdepth 1 -name '*.safetensors' | wc -l)
+              total_bytes=$(du -sb "$D" | cut -f1)
+              echo "weights staged: ${shards} shards, ${total_bytes} bytes $(date -u)"
+              test -f "$D/config.json" || { echo "FATAL: no config.json" >&2; exit 1; }
+              test "$shards" -eq "$EXPECTED_SHARDS" || { echo "FATAL: expected $EXPECTED_SHARDS shards, got $shards" >&2; exit 1; }
+              test "$total_bytes" -ge "$MIN_TOTAL_BYTES" || { echo "FATAL: expected at least $MIN_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+              test "$total_bytes" -le "$MAX_TOTAL_BYTES" || { echo "FATAL: expected at most $MAX_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+          env:
+            - name: MIN_FREE_GIB
+              value: "350"
+            - name: EXPECTED_SHARDS
+              value: "62"
+            - name: MIN_TOTAL_BYTES
+              value: "328300000000"
+            - name: MAX_TOTAL_BYTES
+              value: "328500000000"
+            - name: WEIGHTS_BUCKET
+              value: glm-5-3-flash-model-weights-012345678901-us-east-1
+            - name: WEIGHTS_PREFIX
+              value: "glm-5.3-flash-fp8"
+            - name: AWS_REGION
+              value: "us-east-1"
+          volumeMounts:
+            - { name: models, mountPath: /models }
+          resources:
+            requests: { cpu: "16", memory: 32Gi }
+            limits: { cpu: "32", memory: 64Gi }
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.35.0
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              exec vllm serve /models/glm-5.3-flash-fp8 \
+                --served-model-name glm-5.3-flash \
+                --tokenizer-mode glm5_next \
+                --tensor-parallel-size 2 \
+                --kv-cache-dtype fp8 \
+                --mamba-cache-dtype bfloat16 \
+                --mamba-ssm-cache-dtype float32 \
+                --max-model-len 8192 \
+                --max-num-seqs 128 \
+                --max-num-batched-tokens 16384 \
+                --gpu-memory-utilization 0.90 \
+                --max-cudagraph-capture-size 128 \
+                --attention-backend FLASHINFER_MLA_SPARSE \
+                --enable-chunked-prefill \
+                --async-scheduling \
+                --no-enable-prefix-caching \
+                --limit-mm-per-prompt '{"image":0,"video":0}' \
+                --tool-call-parser glm47 \
+                --reasoning-parser glm47 \
+                --enable-auto-tool-choice \
+                --port 8000
+          ports:
+            - { name: http, containerPort: 8000 }
+          env:
+            - { name: BENCH_CONFIG, value: fp8kv-8k-tp2-dp4-flashinfer }
+            - { name: HF_HOME, value: /models/.hf-cache }
+            - { name: VLLM_ENGINE_READY_TIMEOUT_S, value: "3600" }
+            - { name: VLLM_USE_RUST_FRONTEND, value: "1" }
+            - { name: VLLM_LOGGING_LEVEL, value: INFO }
+            - { name: NCCL_DEBUG, value: INFO }
+            - { name: PYTHONUNBUFFERED, value: "1" }
+          resources:
+            requests: { cpu: "40", memory: 512Gi, nvidia.com/gpu: "2" }
+            limits: { cpu: "48", memory: 768Gi, nvidia.com/gpu: "2" }
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 15
+            failureThreshold: 240
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 30
+            failureThreshold: 6
+          volumeMounts:
+            - { name: dshm, mountPath: /dev/shm }
+            - { name: models, mountPath: /models }
+      volumes:
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 64Gi }
+        - name: models
+          emptyDir: { sizeLimit: 450Gi }
+      terminationGracePeriodSeconds: 180
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: glm53-vllm-b300-fp8kv-8k-tp2-dp4-flashinfer
+spec:
+  type: ClusterIP
+  selector: { app: glm53-vllm-b300-fp8kv-8k-tp2-dp4-flashinfer }
+  ports:
+    - { name: http, protocol: TCP, port: 8000, targetPort: 8000 }

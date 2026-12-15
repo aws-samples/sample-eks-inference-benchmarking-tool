@@ -1,0 +1,137 @@
+#
+# Stages the published zai-org/GLM-5.3-Flash native FP8 checkpoint from Hugging Face into S3.
+# Pins the checkpoint revision and fails unless local and S3 shard counts and bytes match exactly.
+#
+# SUBSTITUTE: WEIGHTS_BUCKET, AWS_REGION, and the ServiceAccount.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glm-5-3-flash-s3-stager
+data:
+  stage.py: |
+    """Download one pinned Hugging Face checkpoint, verify it, and upload it to S3."""
+    import os
+    from pathlib import Path
+
+    import boto3
+    from huggingface_hub import snapshot_download
+
+    REPO = "zai-org/GLM-5.3-Flash"
+    REVISION = "04c4e9e95c5da8862dced7e5056455116f83a7e0"
+    EXPECTED_SHARDS = 62
+    EXPECTED_SHARD_BYTES = 328_337_455_672
+    MODEL_DIR = Path(os.environ["MODEL_DIR"])
+    BUCKET = os.environ["WEIGHTS_BUCKET"]
+    PREFIX = os.environ["PREFIX"].strip("/")
+    REGION = os.environ["AWS_REGION"]
+    TOKEN = os.environ["HUGGING_FACE_HUB_TOKEN"]
+
+
+    def checkpoint_files():
+        return [path for path in MODEL_DIR.rglob("*") if path.is_file()]
+
+
+    def verify_local():
+        files = checkpoint_files()
+        partial = [path for path in files if ".incomplete" in path.name or ".part" in path.name]
+        shards = [path for path in files if path.suffix == ".safetensors"]
+        shard_bytes = sum(path.stat().st_size for path in shards)
+        if partial or len(shards) != EXPECTED_SHARDS or shard_bytes != EXPECTED_SHARD_BYTES:
+            raise SystemExit(
+                f"FATAL: local checkpoint partial={len(partial)} shards={len(shards)} "
+                f"bytes={shard_bytes}; expected 0/{EXPECTED_SHARDS}/{EXPECTED_SHARD_BYTES}")
+
+
+    def upload(s3):
+        for path in checkpoint_files():
+            relative = path.relative_to(MODEL_DIR).as_posix()
+            s3.upload_file(str(path), BUCKET, f"{PREFIX}/{relative}")
+
+
+    def verify_s3(s3):
+        objects = []
+        paginator = s3.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=BUCKET, Prefix=PREFIX + "/"):
+            objects.extend(page.get("Contents", []))
+        shards = [obj for obj in objects if obj["Key"].endswith(".safetensors")]
+        partial = [obj for obj in objects if ".incomplete" in obj["Key"] or ".part" in obj["Key"]]
+        shard_bytes = sum(obj["Size"] for obj in shards)
+        revision = s3.get_object(Bucket=BUCKET, Key=f"{PREFIX}/.checkpoint-revision")["Body"].read()
+        if partial or len(shards) != EXPECTED_SHARDS or shard_bytes != EXPECTED_SHARD_BYTES \
+                or revision.decode().strip() != REVISION:
+            raise SystemExit(
+                f"FATAL: S3 checkpoint partial={len(partial)} shards={len(shards)} "
+                f"bytes={shard_bytes} revision={revision!r}")
+
+
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    snapshot_download(repo_id=REPO, revision=REVISION, token=TOKEN, local_dir=MODEL_DIR)
+    (MODEL_DIR / ".checkpoint-revision").write_text(REVISION + "\n")
+    verify_local()
+    client = boto3.client("s3", region_name=REGION)
+    upload(client)
+    verify_s3(client)
+    print("=== staged and verified ===", flush=True)
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: glm-5-3-flash-fp8-hf-to-s3
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 86400
+  template:
+    metadata:
+      labels: { app: glm-5-3-flash-fp8-hf-to-s3 }
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: glm-5-3-flash-bench
+      nodeSelector:
+        workload: cpu-nvme
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: stager
+          image: public.ecr.aws/docker/library/python:3.12-slim
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              pip install --no-cache-dir -q "huggingface_hub==1.28.0" boto3
+              df -h /models | tail -1
+              exec python3 /opt/stager/stage.py
+          env:
+            - name: WEIGHTS_BUCKET
+              value: glm-5-3-flash-model-weights-012345678901-us-east-1
+            - name: PREFIX
+              value: glm-5.3-flash-fp8
+            - name: AWS_REGION
+              value: us-east-1
+            - name: MODEL_DIR
+              value: /models/glm-5.3-flash-fp8
+            - name: HF_HOME
+              value: /models/.hf-cache
+            - name: HUGGING_FACE_HUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          volumeMounts:
+            - { name: stager, mountPath: /opt/stager }
+            - { name: models, mountPath: /models }
+          resources:
+            requests: { cpu: "24", memory: 64Gi, ephemeral-storage: 350Gi }
+            limits: { cpu: "48", memory: 128Gi, ephemeral-storage: 390Gi }
+      volumes:
+        - name: stager
+          configMap: { name: glm-5-3-flash-s3-stager }
+        - name: models
+          emptyDir: { sizeLimit: 390Gi }

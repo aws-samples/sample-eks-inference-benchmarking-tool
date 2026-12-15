@@ -29,9 +29,9 @@ echo "==> Updating the NVIDIA device-plugin Helm repository"
 helm repo update nvdp
 
 # Install the pinned NVIDIA Kubernetes device plugin.
-echo "==> Installing NVIDIA device plugin chart 0.20.0"
+echo "==> Installing NVIDIA device plugin chart 0.20.2"
 helm upgrade --install nvdp nvdp/nvidia-device-plugin \
-  --version 0.20.0 \
+  --version 0.20.2 \
   --namespace nvidia-device-plugin \
   --create-namespace \
   --kube-context "$EKS_CLUSTER_NAME" \

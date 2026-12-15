@@ -3,6 +3,7 @@
 ## Always
 
 * Commit every checkpoint-staging Job to `model-jobs/<model-name>/`, named `<quant>-model-download.yaml` for published weights or `<quant>-model-quantize.yaml` for weights this repo produces. Use the same model directory name as `vllm-recipes/` and `docs/runbooks/`.
+* Use only checkpoints published by the model provider or NVIDIA. If neither publishes the required precision, start from the model provider's checkpoint and implement the quantization in this repo with NVIDIA Model Optimizer, including a quantize Job, an external verification check, and the staging path the recipe needs. Treat checkpoint provenance as a release gate.
 * Commit any manifest you apply to a cluster. A cluster is not source control, and an ad-hoc `kubectl apply` leaves nothing in git to recover.
 * Disable prefix caching in every benchmark (`--no-enable-prefix-caching`), no matter what production runs. It roughly doubled throughput on `chat_terse` and only the uncached number is honest.
 * Use the placeholder account (`012345678901`), a region placeholder, and a `SUBSTITUTE:` header line in every committed manifest.
@@ -47,6 +48,7 @@
 
 ## Never
 
+* Never use a checkpoint published by a third party, including for an experiment, fallback or comparison. Use a model-provider or NVIDIA checkpoint, or quantize the model in this repo with NVIDIA Model Optimizer.
 * Never commit measured results or accuracy gates. Both are gitignored (`.gitignore:43` and `:65`) and belong nowhere in git, including inside markdown.
 * Never commit a real account ID, cluster name, namespace, or personal alias.
 * Never treat an empty git-history search as proof something never existed. Untracked files leave no trace; check the live cluster and the filesystem too.
