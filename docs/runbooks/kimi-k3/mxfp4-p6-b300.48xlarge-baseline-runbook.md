@@ -18,6 +18,7 @@ This recipe serves the published MXFP4 checkpoint [`moonshotai/Kimi-K3`](https:/
 | **Context length** | 8,192 | `MAX_MODEL_LEN` |
 | **Memory fraction** | 0.9 | `--gpu-memory-utilization 0.9` |
 | **Max sequences** | 512 | `MAX_NUM_SEQS` |
+| **Batched tokens per step** | 16,384 | `--max-num-batched-tokens` |
 | **Image** | `vllm/vllm-openai:v0.35.0` (upstream) | `image` |
 | **Scheduling** | Asynchronous | `--async-scheduling` |
 
