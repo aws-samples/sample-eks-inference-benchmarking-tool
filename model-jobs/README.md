@@ -19,7 +19,6 @@ A download stages weights that are already published. A quantize job produces a 
 | [`glm-5.2/nvfp4-model-download.yaml`](glm-5.2/nvfp4-model-download.yaml) | Stage the published checkpoint from Hugging Face to S3, and fail on a shard-count or size mismatch |
 | [`glm-5.3-flash/fp8-model-download.yaml`](glm-5.3-flash/fp8-model-download.yaml) | Stage the published checkpoint from Hugging Face to S3, and fail on a shard-count or size mismatch |
 | [`kimi-k3/mxfp4-model-download.yaml`](kimi-k3/mxfp4-model-download.yaml) | Stage the published checkpoint from Hugging Face to S3 file by file, resumably, and fail if any file is missing |
-| [`kimi-k3/dspark-draft-download.yaml`](kimi-k3/dspark-draft-download.yaml) | Stage the published DSpark draft to S3 with the same stager |
 | [`llama4-maverick/fp8-model-download.yaml`](llama4-maverick/fp8-model-download.yaml) | Stage the published checkpoint from Hugging Face to S3, and fail on a shard-count or size mismatch |
 | [`mistral-large-3/fp8-model-download.yaml`](mistral-large-3/fp8-model-download.yaml) | Stage the published checkpoint from Hugging Face to S3, and fail on a shard-count or size mismatch |
 | [`nemotron-3-ultra/nvfp4-model-download.yaml`](nemotron-3-ultra/nvfp4-model-download.yaml) | Stage the published NVFP4 checkpoint from Hugging Face to S3, and fail on a shard-count or size mismatch |

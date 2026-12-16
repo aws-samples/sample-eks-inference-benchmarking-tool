@@ -9,7 +9,7 @@ metadata:
 spec:
   replicas: 1
   strategy: { type: Recreate }
-  progressDeadlineSeconds: 4200
+  progressDeadlineSeconds: 7200
   selector:
     matchLabels: { app: kimi-k3-b300 }
   template:
@@ -62,7 +62,7 @@ spec:
             limits: { cpu: "32", memory: 64Gi }
       containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.31.0
+          image: vllm/vllm-openai:v0.35.0
           command:
             - bash
             - -c
@@ -77,13 +77,6 @@ spec:
                 echo "  WARNING: no NVLink pairs in topo matrix. Do not trust results."
               fi
 
-              echo "=== flag surface check ==="
-              for f in --moe-backend --all2all-backend --attention-config \
-                       --max-cudagraph-capture-size --speculative-config \
-                       --enable-expert-parallel --enable-eplb --max-num-seqs; do
-                vllm serve --help=all 2>/dev/null | grep -q -- "$f" \
-                  && echo "  OK     $f" || echo "  ABSENT $f  <-- fix the command below"
-              done
 
               echo "=== starting vLLM BASELINE: $(date -u) - loading ~1454 GiB ==="
               ARGS=(
@@ -94,10 +87,12 @@ spec:
                 --load-format fastsafetensors
                 --max-model-len "${MAX_MODEL_LEN}"
                 --max-num-seqs "${MAX_NUM_SEQS}"
+                --max-num-batched-tokens 16384
                 --no-enable-prefix-caching
                 --gpu-memory-utilization 0.9
                 --max-cudagraph-capture-size 512
                 --kv-cache-dtype fp8
+                --async-scheduling
                 --attention-config '{"mla_prefill_backend":"FLASHINFER","use_prefill_query_quantization":true}'
                 --enable-auto-tool-choice
                 --tool-call-parser kimi_k3
@@ -110,7 +105,7 @@ spec:
             - containerPort: 8000
           env:
             - name: MAX_MODEL_LEN
-              value: "32768"
+              value: "8192"
             - name: MAX_NUM_SEQS
               value: "512"
             - name: VLLM_ENGINE_READY_TIMEOUT_S
