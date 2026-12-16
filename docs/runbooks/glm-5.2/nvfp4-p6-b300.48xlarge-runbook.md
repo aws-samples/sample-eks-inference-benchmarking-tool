@@ -40,8 +40,6 @@ If you do not already have a cluster, choose one of the following options to cre
 
 ## Before you begin
 
-Complete the following tasks before you perform the steps in this runbook.
-
 - [Purchase a p6-b300.48xlarge Capacity Block for ML](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-capacity-blocks.html)
 
 ## Quickstart
@@ -54,10 +52,11 @@ Complete the following tasks before you perform the steps in this runbook.
    export HUGGING_FACE_HUB_TOKEN=<your-hf-token>
    export NAMESPACE=vb-glm-52-nvfp4-p6-b300-48xlarge
    export INSTANCE_TYPE=p6-b300.48xlarge
-   export RESERVATION_ID=<your-capacity-block-id>
+   export RESERVATION_ID=<your-capacity-reservation-id>
    ```
 
 2. Install the `eks-bench` CLI into a Python virtual environment.
+
    ```bash
    python3 -m venv .venv
    source .venv/bin/activate
@@ -70,23 +69,37 @@ Complete the following tasks before you perform the steps in this runbook.
    ./scripts/install-prerequisites.sh
    ```
 
-4. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"` instead.
+4. Install the Pod Identity Agent and grant the `glm-5-2-bench` ServiceAccount S3 access. **Note:** EKS Auto Mode already includes the Pod Identity Agent, so on an Auto Mode cluster this script only creates the IAM role, S3 grant and ServiceAccount association.
+
+   ```bash
+   ./scripts/setup-pod-identity.sh glm-5-2-bench
+   ```
+
+5. Copy the published checkpoint from Hugging Face to your S3 bucket.
+   ```bash
+   ./model-jobs/glm-5.2/nvfp4-model-download.sh
+   ```
+
+6. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"` instead.
 
    ```bash
    ./scripts/provision-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"
    ```
 
-5. Deploy the inference server and confirm it serves the model.
+## Throughput test
+
+1. Deploy two vLLM inference server replicas and confirm they serve the model.
 
    ```bash
    ./vllm-recipes/glm-5.2/nvfp4-p6-b300.48xlarge-deploy.sh
    ```
 
-6. Generate the accuracy gate (.JSON) that the benchmark checks against.
+2. Generate the accuracy gate (.JSON) that the benchmark checks against.
 
    ```bash
    eks-bench capture-reference \
-       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" --service glm-52-b300-nvfp4 \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service glm-52-b300-nvfp4 \
        --mode fingerprint \
        --model-tag glm-5.2 --config nvfp4 \
        --model-id glm-5.2-nvfp4 \
@@ -94,11 +107,12 @@ Complete the following tasks before you perform the steps in this runbook.
        --out-dir docs/results
    ```
 
-7. Dry-run the exact in-cluster benchmark.
+3. Dry-run the exact in-cluster benchmark.
 
    ```bash
    eks-bench measure \
-       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" --service glm-52-b300-nvfp4 \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service glm-52-b300-nvfp4 \
        --protocol corpus --profile legacy_corpus \
        --instance p6-b300.48xlarge --model-tag glm-5.2 \
        --config nvfp4 --quant nvfp4 \
@@ -113,34 +127,37 @@ Complete the following tasks before you perform the steps in this runbook.
        --dry-run
    ```
 
-8. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. Each rep takes about an hour, so use `--reps 1` to run faster. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
+4. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
 
    ```bash
    eks-bench measure \
-      --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" --service glm-52-b300-nvfp4 \
-      --protocol corpus --profile legacy_corpus \
-      --instance p6-b300.48xlarge --model-tag glm-5.2 \
-      --config nvfp4 --quant nvfp4 \
-      --model-id glm-5.2-nvfp4 \
-      --tokenizer nvidia/GLM-5.2-NVFP4 \
-      --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
-         -l app=glm-52-b300-nvfp4 -o jsonpath='{.items[0].metadata.name}')" \
-      --out-dir docs/results \
-      --no-latency \
-      --reps 1 \
-      --spread-pods
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service glm-52-b300-nvfp4 \
+       --protocol corpus --profile legacy_corpus \
+       --instance p6-b300.48xlarge --model-tag glm-5.2 \
+       --config nvfp4 --quant nvfp4 \
+       --model-id glm-5.2-nvfp4 \
+       --tokenizer nvidia/GLM-5.2-NVFP4 \
+       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+           -l app=glm-52-b300-nvfp4 -o jsonpath='{.items[0].metadata.name}')" \
+       --out-dir docs/results \
+       --no-latency \
+       --reps 1 \
+       --spread-pods
    ```
 
 ## Latency test
 
-Open-loop (Poisson arrivals) capacity: the request rate the two replicas sustain together within the SLA (TTFT p99 and TPOT p99 gates). Not comparable to the closed-loop `corpus` sweep. Requires the model server from the Quickstart to be running. Uses the `legacy_corpus` profile; read the achieved request-rate curve, not just the pass/fail line.
+Open-loop (Poisson arrivals) capacity: the request rate the two replicas sustain together. The tool reports `e2e_p50_ms` and `e2e_p99_ms` per level. Not comparable to the closed-loop `corpus` sweep in the throughput test. Requires the server from the throughput test to be running.
 
 1. (Optional) Dry-run the open-loop latency test.
+
    ```bash
    ./vllm-recipes/glm-5.2/nvfp4-p6-b300.48xlarge-server-qps.sh --dry-run
    ```
 
 2. (Optional) Run the open-loop latency test.
+
    ```bash
    ./vllm-recipes/glm-5.2/nvfp4-p6-b300.48xlarge-server-qps.sh
    ```
@@ -161,4 +178,4 @@ kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-cb-p6-b300-48xlarge nodeclass/bench-cb-p6-b300-48xlarge --ignore-not-found
 ```
 
-Deleting the server leaves the node empty, and Karpenter scales it to zero.
+Deleting the server leaves the node empty, and Karpenter scales it to zero. The checkpoint in S3 survives, so a later run skips weights staging in previous steps.

@@ -1,5 +1,6 @@
 # GLM-5.2 at NVFP4 on one p6-b300.48xlarge, two replicas of 4 GPUs each, tensor parallel 4. NVFP4 requires Blackwell.
 # Karpenter schedules it onto the bench-cb-p6-b300-48xlarge pool by instance type.
+# SUBSTITUTE: WEIGHTS_BUCKET, AWS_REGION, and the ServiceAccount.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,6 +16,7 @@ spec:
     metadata:
       labels: { app: glm-52-b300-nvfp4, model: glm-5.2, config: nvfp4 }
     spec:
+      serviceAccountName: glm-5-2-bench
       tolerations:
         - { key: nvidia.com/gpu, operator: Exists, effect: NoSchedule }
         - { key: workload, operator: Equal, value: bench, effect: NoSchedule }
@@ -23,77 +25,45 @@ spec:
         node.kubernetes.io/instance-type: p6-b300.48xlarge
       initContainers:
         - name: fetch-weights
-          image: python:3.12-slim
-          command:
-            - bash
-            - -c
+          image: public.ecr.aws/aws-cli/aws-cli:latest
+          command: ["bash", "-c"]
+          args:
             - |
               set -euo pipefail
-              echo "=== disk before ==="; df -h "$MOUNT_ROOT"
-
-              # The emptyDir must be on the NVMe instance store; stop if it lacks the space.
-              avail=$(df -Pk "$MOUNT_ROOT" | awk 'NR==2 {print int($4/1048576)}')
-              if [ "$avail" -lt "$MIN_FREE_GIB" ]; then
-                echo "FATAL: ${avail} GiB free at $MOUNT_ROOT, need ${MIN_FREE_GIB} GiB." >&2
-                echo "  If that looks like a root disk rather than the NVMe array, the node's" >&2
-                echo "  ephemeral storage is not on the instance store and this sync would fill it." >&2
-                exit 1
-              fi
-
-              if [ -f "$MODEL_DIR/model.safetensors.index.json" ]; then
-                WANT=$(grep -o 'model-[0-9]\{5\}-of-[0-9]\{5\}' \
-                       "$MODEL_DIR/model.safetensors.index.json" | sort -u | wc -l)
-                HAVE=$(ls "$MODEL_DIR"/*.safetensors 2>/dev/null | wc -l)
-                PART=$(find "$MODEL_DIR" -name '*.incomplete' 2>/dev/null | wc -l)
-                if [ "$HAVE" -eq "$WANT" ] && [ "$PART" -eq 0 ]; then
-                  echo "checkpoint already staged: $HAVE/$WANT shards, none partial"
-                  exit 0
-                fi
-                echo "partial checkpoint ($HAVE/$WANT, $PART partial), resuming"
-              fi
-
-              pip install --no-cache-dir -q "huggingface_hub==$HF_HUB_VERSION"
-              mkdir -p "$MODEL_DIR" "$HF_HOME"
-
-              echo "=== downloading $MODEL_REPO $(date -u) ==="
-              hf download "$MODEL_REPO" --local-dir "$MODEL_DIR"
-              echo "=== complete $(date -u) ==="
-
-              WANT=$(grep -o 'model-[0-9]\{5\}-of-[0-9]\{5\}' \
-                     "$MODEL_DIR/model.safetensors.index.json" | sort -u | wc -l)
-              HAVE=$(ls "$MODEL_DIR"/*.safetensors | wc -l)
-              PART=$(find "$MODEL_DIR" -name '*.incomplete' | wc -l)
-              echo "shards $HAVE/$WANT, incomplete $PART"
-              { [ "$HAVE" -eq "$WANT" ] && [ "$PART" -eq 0 ]; } \
-                || { echo "FATAL: incomplete checkpoint" >&2; exit 1; }
-              du -sh "$MODEL_DIR"; df -h "$MOUNT_ROOT"
+              D=/models/glm-5.2-nvfp4
+              available_gib=$(df -Pk /models | awk 'NR==2 {print int($4/1048576)}')
+              echo "model storage has ${available_gib} GiB free"
+              test "$available_gib" -ge "$MIN_FREE_GIB" || { echo "FATAL: /models is not the NVMe array" >&2; exit 1; }
+              aws configure set default.s3.max_concurrent_requests 32
+              echo "weights sync start $(date -u)"
+              aws s3 sync "s3://${WEIGHTS_BUCKET}/${WEIGHTS_PREFIX}/" "$D/" --region "${AWS_REGION}" --only-show-errors
+              shards=$(find "$D" -maxdepth 1 -name '*.safetensors' | wc -l)
+              total_bytes=$(du -sb "$D" | cut -f1)
+              echo "weights staged: ${shards} shards, ${total_bytes} bytes $(date -u)"
+              test -f "$D/config.json" || { echo "FATAL: no config.json" >&2; exit 1; }
+              test "$shards" -eq "$EXPECTED_SHARDS" || { echo "FATAL: expected $EXPECTED_SHARDS shards, got $shards" >&2; exit 1; }
+              test "$total_bytes" -ge "$MIN_TOTAL_BYTES" || { echo "FATAL: expected at least $MIN_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+              test "$total_bytes" -le "$MAX_TOTAL_BYTES" || { echo "FATAL: expected at most $MAX_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
           env:
-            - name: MODEL_REPO
-              value: nvidia/GLM-5.2-NVFP4
-            - name: MODEL_DIR
-              value: /models/glm-5.2-nvfp4
-            - name: MOUNT_ROOT
-              value: /models
             - name: MIN_FREE_GIB
               value: "500"
-            - name: HF_HOME
-              value: /models/.hf-cache
-            - name: HF_XET_HIGH_PERFORMANCE
-              value: "1"
-            - name: HF_HUB_VERSION
-              value: "1.28.0"
-            - name: HUGGING_FACE_HUB_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: hf-token
-                  key: token
-            - name: PYTHONUNBUFFERED
-              value: "1"
+            - name: EXPECTED_SHARDS
+              value: "47"
+            - name: MIN_TOTAL_BYTES
+              value: "464700000000"
+            - name: MAX_TOTAL_BYTES
+              value: "465000000000"
+            - name: WEIGHTS_BUCKET
+              value: glm-5-2-model-weights-012345678901-us-east-1
+            - name: WEIGHTS_PREFIX
+              value: "glm-5.2-nvfp4"
+            - name: AWS_REGION
+              value: "us-east-1"
           volumeMounts:
             - { name: models, mountPath: /models }
           resources:
-            requests: { cpu: "8", memory: 32Gi }
-            limits: { cpu: "16", memory: 96Gi }
+            requests: { cpu: "16", memory: 32Gi }
+            limits: { cpu: "32", memory: 64Gi }
       containers:
         - name: vllm
           image: vllm/vllm-openai:v0.35.0
