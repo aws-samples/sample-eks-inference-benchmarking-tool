@@ -1,10 +1,10 @@
 # GLM-5.2 NVFP4 on p6-b300.48xlarge
 
-Serves [`nvidia/GLM-5.2-NVFP4`](https://huggingface.co/nvidia/GLM-5.2-NVFP4) on p6-b300.48xlarge (8x B300-SXM6-AC, sm_100) with 8 GPUs per pod.
+Serves [`nvidia/GLM-5.2-NVFP4`](https://huggingface.co/nvidia/GLM-5.2-NVFP4) on p6-b300.48xlarge (8x B300-SXM6-AC, sm_100) as two TP4 replicas behind one Service, with 4 GPUs per pod.
 
 ## Capacity sizing
 
-GLM-5.2-NVFP4 at NVFP4 occupies 432.9 GiB of the 2,048.9 GiB on 8 B300-SXM6-AC cards, leaving 1,403.7 GiB for KV cache. At the recipe's 32,768 token context that pool holds 511 concurrent sequences.
+GLM-5.2-NVFP4 at NVFP4 occupies 432.9 GiB, so each TP4 replica holds 108.2 GiB of weights per GPU. Each replica admits 256 sequences, so the node admits 512.
 
 | Property | Value | Source |
 |---|---|---|
@@ -13,22 +13,23 @@ GLM-5.2-NVFP4 at NVFP4 occupies 432.9 GiB of the 2,048.9 GiB on 8 B300-SXM6-AC c
 | **KV latent per layer** | kv_lora_rank 512 plus qk_rope 64 | `config.json` |
 | **Checkpoint size, NVFP4** | 432.9 GiB | Model card safetensors metadata |
 | **Instance** | p6-b300.48xlarge, 8x B300-SXM6-AC at 275 GB | 2,200 GB nominal, 2,048.9 GiB |
-| **Tensor parallel size** | 8 | `TP_SIZE` |
+| **Serving layout** | 2 replicas, TP4 each | `replicas`, `--tensor-parallel-size`, GPU limit |
 | **Weight precision** | NVFP4 | declared by the checkpoint's `quantization_config` |
-| **KV cache precision** | 16-bit default | No `--kv-cache-dtype`, see Settings |
-| **Context length** | 32,768 | `MAX_MODEL_LEN` |
+| **Image** | `vllm/vllm-openai:v0.35.0` | `image` |
+| **KV cache precision** | FP8 | `--kv-cache-dtype fp8` |
+| **Context length** | 8,192 | `--max-model-len` |
 | **Memory fraction** | 0.90 | `GPU_MEM_UTIL` |
-| **Max sequences** | 512 | `MAX_NUM_SEQS` |
+| **Max sequences** | 256 per replica, 512 per node | `--max-num-seqs`, `replicas` |
+| **Scheduling** | Asynchronous | `--async-scheduling` |
 
-KV cache per layer per token is `(kv_lora_rank + qk_rope_head_dim) x bytes_per_element`, which is 1.12 KiB here. Multi-head latent attention caches one compressed latent per layer instead of a key and value per head, so KV cost scales with layer count rather than head count. The 1,403.7 GiB pool is 2,048.9 GiB at 0.90 utilization, less 432.9 GiB of weights, less roughly 7.5 GiB for activations and CUDA graphs.
+KV cache per layer per token is `(kv_lora_rank + qk_rope_head_dim) x bytes_per_element`, which is 0.56 KiB here at FP8. Multi-head latent attention caches one compressed latent per layer instead of a key and value per head, so KV cost scales with layer count rather than head count. Each rank's pool is its GPU memory at 0.90 utilization, less its 108.2 GiB share of the weights, less activations and CUDA graphs.
 
 | Context per request | KV per sequence, per rank | Concurrent sequences |
 |---|---|---|
-| 4,096 tokens | 0.17 GiB | 337 |
-| 8,192 tokens | 0.34 GiB | 168 |
-| 32,768 tokens, this recipe's maximum | 1.37 GiB | 42 |
+| 4,096 tokens | 0.17 GiB | 676 |
+| 8,192 tokens, this recipe's maximum | 0.34 GiB | 338 |
 
-Derived from the 1,380,864-token pool this server actually allocated, divided by the context length. The deploy helper prints the live cache configuration on your hardware, and that value is the one to record.
+Derived from the 2,770,688-token pool each replica actually allocated, divided by the context length. The deploy helper prints the live cache configuration on your hardware, and that value is the one to record.
 
 ## Create a cluster
 
@@ -103,9 +104,12 @@ Complete the following tasks before you perform the steps in this runbook.
        --config nvfp4 --quant nvfp4 \
        --model-id glm-5.2-nvfp4 \
        --tokenizer nvidia/GLM-5.2-NVFP4 \
-       --thinking off \
+       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+           -l app=glm-52-b300-nvfp4 -o jsonpath='{.items[0].metadata.name}')" \
        --out-dir docs/results \
-       --reps 3 \
+       --no-latency \
+       --reps 1 \
+       --spread-pods \
        --dry-run
    ```
 
@@ -113,20 +117,23 @@ Complete the following tasks before you perform the steps in this runbook.
 
    ```bash
    eks-bench measure \
-       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" --service glm-52-b300-nvfp4 \
-       --protocol corpus --profile legacy_corpus \
-       --instance p6-b300.48xlarge --model-tag glm-5.2 \
-       --config nvfp4 --quant nvfp4 \
-       --model-id glm-5.2-nvfp4 \
-       --tokenizer nvidia/GLM-5.2-NVFP4 \
-       --thinking off \
-       --out-dir docs/results \
-       --reps 3
+      --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" --service glm-52-b300-nvfp4 \
+      --protocol corpus --profile legacy_corpus \
+      --instance p6-b300.48xlarge --model-tag glm-5.2 \
+      --config nvfp4 --quant nvfp4 \
+      --model-id glm-5.2-nvfp4 \
+      --tokenizer nvidia/GLM-5.2-NVFP4 \
+      --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
+         -l app=glm-52-b300-nvfp4 -o jsonpath='{.items[0].metadata.name}')" \
+      --out-dir docs/results \
+      --no-latency \
+      --reps 1 \
+      --spread-pods
    ```
 
 ## Latency test
 
-Open-loop (Poisson arrivals) capacity: the request rate the server sustains within the SLA (TTFT p99 and TPOT p99 gates). Not comparable to the closed-loop `corpus` sweep. Requires the model server from the Quickstart to be running. Uses the `legacy_corpus` profile; read the achieved request-rate curve, not just the pass/fail line.
+Open-loop (Poisson arrivals) capacity: the request rate the two replicas sustain together within the SLA (TTFT p99 and TPOT p99 gates). Not comparable to the closed-loop `corpus` sweep. Requires the model server from the Quickstart to be running. Uses the `legacy_corpus` profile; read the achieved request-rate curve, not just the pass/fail line.
 
 1. (Optional) Dry-run the open-loop latency test.
    ```bash

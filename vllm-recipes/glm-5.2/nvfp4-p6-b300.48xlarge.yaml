@@ -1,4 +1,4 @@
-# GLM-5.2 at NVFP4 on one p6-b300.48xlarge, 8 GPUs, tensor parallel 8. NVFP4 requires Blackwell.
+# GLM-5.2 at NVFP4 on one p6-b300.48xlarge, two replicas of 4 GPUs each, tensor parallel 4. NVFP4 requires Blackwell.
 # Karpenter schedules it onto the bench-cb-p6-b300-48xlarge pool by instance type.
 apiVersion: apps/v1
 kind: Deployment
@@ -6,7 +6,8 @@ metadata:
   name: glm-52-b300-nvfp4
   labels: { model: glm-5.2, config: nvfp4 }
 spec:
-  replicas: 1
+  progressDeadlineSeconds: 7200
+  replicas: 2
   strategy: { type: Recreate }
   selector:
     matchLabels: { app: glm-52-b300-nvfp4 }
@@ -95,7 +96,7 @@ spec:
             limits: { cpu: "16", memory: 96Gi }
       containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.26.0
+          image: vllm/vllm-openai:v0.35.0
           ports:
             - containerPort: 8000
           command: ["bash", "-c"]
@@ -105,18 +106,20 @@ spec:
               ARGS=(
                 /models/glm-5.2-nvfp4
                 --served-model-name glm-5.2-nvfp4
-                --tensor-parallel-size 8
+                --tensor-parallel-size 4
 
                 --reasoning-parser glm45
                 --tool-call-parser glm47
                 --enable-auto-tool-choice
 
-                --max-model-len 32768        # pinned so the KV budget is fixed
-                --max-num-seqs 512
+                --max-model-len 8192        # pinned so the KV budget is fixed
+                --max-num-seqs 256
                 --max-num-batched-tokens 32768
                 --gpu-memory-utilization 0.90
+                --kv-cache-dtype fp8
+                --async-scheduling
 
-                --max-cudagraph-capture-size 512
+                --max-cudagraph-capture-size 256
 
                 --no-enable-prefix-caching
                 --port 8000
@@ -135,7 +138,7 @@ spec:
               value: "INFO"
           resources:
             limits:
-              nvidia.com/gpu: "8"
+              nvidia.com/gpu: "4"
           startupProbe:
             httpGet: { path: /health, port: 8000 }
             periodSeconds: 20
