@@ -1,92 +1,14 @@
 #
-# Stages the published moonshotai/Kimi-K3 MXFP4 checkpoint (~1,454 GiB) from Hugging Face into S3.
-# Streams one file at a time (download, upload, delete), so peak disk use is WORKERS x the largest shard.
-# Skips objects already in S3, so a retry resumes. Fails if any file failed or S3 holds under 98% of the repo's bytes.
-# Apply this file before dspark-draft-download.yaml, which reuses its ConfigMap.
+# Stages the published Kimi K3 MXFP4 checkpoint from Hugging Face into S3.
+# The Job fails unless the immutable revision has 96 shards and 1,560.9-1,561.2 billion bytes.
 #
-# SUBSTITUTE: WEIGHTS_BUCKET, AWS_REGION, and the ServiceAccount.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: kimi-k3-s3-stager
-data:
-  stage.py: |
-    """Stream a Hugging Face repo into S3 one file at a time, resumably."""
-    import os
-    import sys
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-
-    import boto3
-    from botocore.config import Config as BotoConfig
-    from huggingface_hub import HfApi, hf_hub_download
-
-    REPO = os.environ["MODEL_REPO"]
-    BUCKET = os.environ["WEIGHTS_BUCKET"]
-    PREFIX = os.environ["PREFIX"].strip("/")
-    REGION = os.environ["AWS_REGION"]
-    TOKEN = os.environ.get("HUGGING_FACE_HUB_TOKEN") or None
-    WORKERS = int(os.environ.get("WORKERS", "4"))
-    MODEL_DIR = os.environ["MODEL_DIR"]
-
-    s3 = boto3.client("s3", region_name=REGION,
-                      config=BotoConfig(retries={"max_attempts": 10, "mode": "adaptive"}))
-
-
-    def s3_sizes():
-        sizes = {}
-        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=PREFIX + "/"):
-            for obj in page.get("Contents", []):
-                sizes[obj["Key"]] = obj["Size"]
-        return sizes
-
-
-    info = HfApi().repo_info(REPO, token=TOKEN, files_metadata=True)
-    want = {s.rfilename: (s.size or 0) for s in info.siblings}
-    total = sum(want.values())
-    have = s3_sizes()
-    print(f"{REPO}: {len(want)} files, {total / 2**30:.1f} GiB; {len(have)} objects already in s3://{BUCKET}/{PREFIX}/", flush=True)
-
-    lock = threading.Lock()
-    failed = []
-
-
-    def stage(name):
-        key = f"{PREFIX}/{name}"
-        if want[name] and have.get(key) == want[name]:
-            return
-        local = None
-        try:
-            local = hf_hub_download(repo_id=REPO, filename=name, token=TOKEN,
-                                    local_dir=MODEL_DIR)
-            s3.upload_file(local, BUCKET, key)
-            print(f"staged {name} ({want[name] / 2**30:.2f} GiB)", flush=True)
-        except Exception as exc:
-            with lock:
-                failed.append(f"{name}: {type(exc).__name__}: {exc}")
-        finally:
-            if local and os.path.exists(local):
-                os.remove(local)
-
-
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        list(pool.map(stage, sorted(want)))
-
-    for line in failed:
-        print(f"FAILED {line}", file=sys.stderr, flush=True)
-    staged = sum(s3_sizes().values())
-    print(f"S3 holds {staged / 2**30:.1f} GiB of {total / 2**30:.1f} GiB", flush=True)
-    if failed or staged < 0.98 * total:
-        sys.exit("FATAL: staging is incomplete")
-    print("=== staged ===", flush=True)
----
+# SUBSTITUTE: WEIGHTS_BUCKET, AWS_REGION, and the Pod Identity association for kimi-k3-bench.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: kimi-k3-mxfp4-hf-to-s3
 spec:
-  # Retries resume from objects already in S3.
-  backoffLimit: 20
+  backoffLimit: 2
   activeDeadlineSeconds: 86400
   template:
     metadata:
@@ -95,11 +17,8 @@ spec:
     spec:
       restartPolicy: OnFailure
       serviceAccountName: kimi-k3-bench
-      # Pin to the large-NVMe staging pool; the stager streams ~16 GiB shards through local scratch
-      # that the bench-cpu pool's EBS root cannot hold.
       nodeSelector:
         workload: cpu-nvme
-      # Requests no GPU; the toleration lets it place where every autoscaled pool is GPU-tainted.
       tolerations:
         - key: nvidia.com/gpu
           operator: Exists
@@ -117,24 +36,26 @@ spec:
           env:
             - name: MODEL_REPO
               value: moonshotai/Kimi-K3
+            - name: MODEL_REVISION
+              value: 0352df43ab9ad7b90c37b473adbcdda2d4a7a66b
             - name: WEIGHTS_BUCKET
               value: kimi-k3-model-weights-012345678901-us-east-1
             - name: PREFIX
               value: kimi-k3-mxfp4
-            - name: AWS_REGION
-              value: us-east-1
-            # ~16 GiB shards; 24 in flight keeps the Hugging Face download saturated. Lower it if the Hub throttles.
-            - name: WORKERS
-              value: "24"
             - name: MODEL_DIR
               value: /models/kimi-k3-mxfp4
             - name: HF_HOME
               value: /models/.hf-cache
-            # Xet is disabled; it stalls on very large repositories.
-            - name: HF_HUB_DISABLE_XET
+            - name: HF_XET_HIGH_PERFORMANCE
               value: "1"
-            - name: HF_HUB_ENABLE_HF_TRANSFER
-              value: "1"
+            - name: EXPECTED_SHARDS
+              value: "96"
+            - name: MIN_TOTAL_BYTES
+              value: "1560900000000"
+            - name: MAX_TOTAL_BYTES
+              value: "1561200000000"
+            - name: AWS_REGION
+              value: us-east-1
             - name: HUGGING_FACE_HUB_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -145,23 +66,45 @@ spec:
           args:
             - |
               set -euo pipefail
-              pip install --no-cache-dir -q "huggingface_hub[hf_transfer]==1.28.0" boto3
+              pip install --no-cache-dir -q "huggingface_hub==1.28.0" awscli
               df -h /models | tail -1
-              exec python3 /opt/stager/stage.py
+              echo "=== downloading $MODEL_REPO@$MODEL_REVISION $(date -u) ==="
+              hf download "$MODEL_REPO" --revision "$MODEL_REVISION" --local-dir "$MODEL_DIR"
+              echo "=== verifying the local checkpoint $(date -u) ==="
+              local_count=$(find "$MODEL_DIR" -maxdepth 1 -name '*.safetensors' | wc -l)
+              partials=$(find "$MODEL_DIR" -name '*.incomplete' | wc -l)
+              total_bytes=$(du -sb "$MODEL_DIR" | cut -f1)
+              echo "local shards: $local_count/$EXPECTED_SHARDS, partial files: $partials, total: ${total_bytes} bytes"
+              test -f "$MODEL_DIR/config.json" || { echo "FATAL: no config.json" >&2; exit 1; }
+              test "$local_count" -eq "$EXPECTED_SHARDS" || { echo "FATAL: expected $EXPECTED_SHARDS shards, downloaded $local_count" >&2; exit 1; }
+              test "$partials" -eq 0 || { echo "FATAL: $partials partial files remain" >&2; exit 1; }
+              test "$total_bytes" -ge "$MIN_TOTAL_BYTES" || { echo "FATAL: expected at least $MIN_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+              test "$total_bytes" -le "$MAX_TOTAL_BYTES" || { echo "FATAL: expected at most $MAX_TOTAL_BYTES bytes, got $total_bytes" >&2; exit 1; }
+              echo "=== uploading to s3://$WEIGHTS_BUCKET/$PREFIX/ $(date -u) ==="
+              aws configure set default.s3.max_concurrent_requests 64
+              aws s3 sync "$MODEL_DIR" "s3://$WEIGHTS_BUCKET/$PREFIX/" --region "$AWS_REGION" --only-show-errors --exclude ".cache/*"
+              echo "=== verifying S3 against local $(date -u) ==="
+              s3_listing=$(aws s3 ls "s3://$WEIGHTS_BUCKET/$PREFIX/" --recursive --region "$AWS_REGION")
+              s3_count=$(printf '%s\n' "$s3_listing" | awk '{print $NF}' | grep -c '\.safetensors$')
+              s3_bytes=$(printf '%s\n' "$s3_listing" | awk '{sum += $3} END {printf "%.0f\n", sum}')
+              echo "S3 shards: $s3_count, total: ${s3_bytes} bytes"
+              test "$s3_count" -eq "$EXPECTED_SHARDS" || { echo "FATAL: shard count mismatch after upload" >&2; exit 1; }
+              test "$s3_bytes" -ge "$MIN_TOTAL_BYTES" || { echo "FATAL: S3 holds fewer than $MIN_TOTAL_BYTES bytes" >&2; exit 1; }
+              test "$s3_bytes" -le "$MAX_TOTAL_BYTES" || { echo "FATAL: S3 holds more than $MAX_TOTAL_BYTES bytes" >&2; exit 1; }
+              echo "=== staged $(date -u) ==="
           volumeMounts:
-            - { name: stager, mountPath: /opt/stager }
-            - { name: models, mountPath: /models }
+            - name: models
+              mountPath: /models
           resources:
             requests:
               cpu: "24"
               memory: 64Gi
-              ephemeral-storage: 600Gi
+              ephemeral-storage: 1500Gi
             limits:
               cpu: "48"
               memory: 128Gi
-              ephemeral-storage: 1200Gi
+              ephemeral-storage: 1600Gi
       volumes:
-        - name: stager
-          configMap: { name: kimi-k3-s3-stager }
         - name: models
-          emptyDir: { sizeLimit: 1200Gi }
+          emptyDir:
+            sizeLimit: 1600Gi
