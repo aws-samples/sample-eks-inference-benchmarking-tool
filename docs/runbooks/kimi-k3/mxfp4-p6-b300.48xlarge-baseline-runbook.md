@@ -15,10 +15,11 @@ This recipe serves the published MXFP4 checkpoint [`moonshotai/Kimi-K3`](https:/
 | **Tensor parallel size** | 8 | `--tensor-parallel-size 8` |
 | **Weight precision** | MXFP4 | declared by the checkpoint's `quantization_config` |
 | **KV cache precision** | FP8 (`fp8`) | `--kv-cache-dtype fp8` |
-| **Context length** | 32,768 | `MAX_MODEL_LEN` |
+| **Context length** | 8,192 | `MAX_MODEL_LEN` |
 | **Memory fraction** | 0.9 | `--gpu-memory-utilization 0.9` |
 | **Max sequences** | 512 | `MAX_NUM_SEQS` |
-| **Image** | `vllm/vllm-openai:v0.31.0` (upstream) | `image` |
+| **Image** | `vllm/vllm-openai:v0.35.0` (upstream) | `image` |
+| **Scheduling** | Asynchronous | `--async-scheduling` |
 
 KV cache per layer per token is `(kv_lora_rank + qk_rope_head_dim) x bytes_per_element`, which is 0.56 KiB here. Multi-head latent attention caches one compressed latent per layer instead of a key and value per head, so KV cost scales with layer count rather than head count. The deploy helper reads the server's live cache configuration.
 
@@ -43,10 +44,11 @@ If you do not already have a cluster, choose one of the following options to cre
    export HUGGING_FACE_HUB_TOKEN=<your-hf-token>
    export NAMESPACE=vb-kimi-k3-mxfp4-p6-b300-baseline
    export INSTANCE_TYPE=p6-b300.48xlarge
-   export RESERVATION_ID=<your-capacity-block-id>
+   export RESERVATION_ID=<your-capacity-reservation-id>
    ```
 
 2. Install the `eks-bench` CLI into a Python virtual environment.
+
    ```bash
    python3 -m venv .venv
    source .venv/bin/activate
@@ -59,31 +61,37 @@ If you do not already have a cluster, choose one of the following options to cre
    ./scripts/install-prerequisites.sh
    ```
 
-4. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"` instead.
-   ```bash
-   ./scripts/provision-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"
-   ```
+4. Install the Pod Identity Agent and grant the `kimi-k3-bench` ServiceAccount S3 access. **Note:** EKS Auto Mode already includes the Pod Identity Agent, so on an Auto Mode cluster this script only creates the IAM role, S3 grant and ServiceAccount association.
 
-5. Install the Pod Identity Agent and grant the `kimi-k3-bench` ServiceAccount S3 access. **Note:** EKS Auto Mode already includes the Pod Identity Agent, so on an Auto Mode cluster this script only creates the IAM role, S3 grant and ServiceAccount association.
    ```bash
    ./scripts/setup-pod-identity.sh kimi-k3-bench
    ```
 
-6. Copy the published checkpoint from Hugging Face to your S3 bucket.
+5. Copy the published checkpoint from Hugging Face to your S3 bucket.
    ```bash
    ./model-jobs/kimi-k3/mxfp4-model-download.sh
    ```
 
-7. Deploy the inference server and confirm it serves the model.
+6. Provision a Capacity Block GPU node pool with NVMe RAID0 for the instance type. **Note:** If you created your cluster with EKS Auto Mode, run `./scripts/provision-auto-mode-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"` instead.
+
+   ```bash
+   ./scripts/provision-capacity-block.sh "$INSTANCE_TYPE" "$RESERVATION_ID"
+   ```
+
+## Throughput test
+
+1. Deploy the inference server and confirm it serves the model.
+
    ```bash
    ./vllm-recipes/kimi-k3/mxfp4-p6-b300.48xlarge-baseline-deploy.sh
    ```
 
-8. Generate the accuracy gate (.JSON) that the benchmark checks against.
+2. Generate the accuracy gate (.JSON) that the benchmark checks against.
 
    ```bash
    eks-bench capture-reference \
-       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" --service kimi-k3-b300 \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service kimi-k3-b300 \
        --mode fingerprint \
        --model-tag kimi-k3 --config baseline \
        --model-id kimi-k3 \
@@ -91,61 +99,51 @@ If you do not already have a cluster, choose one of the following options to cre
        --out-dir docs/results
    ```
 
-9. Dry-run the exact in-cluster benchmark.
+3. Dry-run the exact in-cluster benchmark.
 
    ```bash
    eks-bench measure \
-       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" --service kimi-k3-b300 \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service kimi-k3-b300 \
        --protocol corpus --profile chat_typical \
        --instance p6-b300.48xlarge --model-tag kimi-k3 \
        --config baseline --quant mxfp4 \
        --model-id kimi-k3 \
        --tokenizer moonshotai/Kimi-K3 \
        --out-dir docs/results \
+       --no-latency \
        --reps 1 \
        --dry-run
    ```
 
-10. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. Each rep takes about an hour, so use `--reps 1` to run faster. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
+4. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
 
    ```bash
    eks-bench measure \
-       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" --service kimi-k3-b300 \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service kimi-k3-b300 \
        --protocol corpus --profile chat_typical \
        --instance p6-b300.48xlarge --model-tag kimi-k3 \
        --config baseline --quant mxfp4 \
        --model-id kimi-k3 \
        --tokenizer moonshotai/Kimi-K3 \
        --out-dir docs/results \
+       --no-latency \
        --reps 1
-   ```
-
-## (Optional) Open-loop capacity test
-
-Measures the real-time capacity under Poisson arrivals: the request rate at which TTFT p99 stays within 500 ms and TPOT p99 within 50 ms. Open-loop figures are not comparable to the in-cluster concurrency sweep. Requires the server from step 7 to be running.
-
-1. (Optional) Dry-run the open-loop capacity test.
-
-   ```bash
-   ./vllm-recipes/kimi-k3/mxfp4-p6-b300.48xlarge-baseline-server-qps.sh --dry-run
-   ```
-
-2. (Optional) Run the open-loop capacity test.
-
-   ```bash
-   ./vllm-recipes/kimi-k3/mxfp4-p6-b300.48xlarge-baseline-server-qps.sh
    ```
 
 ## Latency test
 
-Open-loop (Poisson arrivals) capacity: the request rate the server sustains within the SLA (TTFT p99 and TPOT p99 gates). Not comparable to the closed-loop `corpus` sweep in the throughput test. Requires the server from the throughput test to be running. Uses the `chat_typical` profile; read the achieved request-rate curve, not just the pass/fail line.
+Open-loop (Poisson arrivals) capacity: the request rate the server sustains. The tool reports `e2e_p50_ms` and `e2e_p99_ms` per level. Not comparable to the closed-loop `corpus` sweep in the throughput test. Requires the server from the throughput test to be running.
 
 1. (Optional) Dry-run the open-loop latency test.
+
    ```bash
    ./vllm-recipes/kimi-k3/mxfp4-p6-b300.48xlarge-baseline-server-qps.sh --dry-run
    ```
 
 2. (Optional) Run the open-loop latency test.
+
    ```bash
    ./vllm-recipes/kimi-k3/mxfp4-p6-b300.48xlarge-baseline-server-qps.sh
    ```
@@ -166,4 +164,4 @@ kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-cb-p6-b300-48xlarge nodeclass/bench-cb-p6-b300-48xlarge --ignore-not-found
 ```
 
-Deleting the server leaves the node empty, and Karpenter scales it to zero.
+Deleting the server leaves the node empty, and Karpenter scales it to zero. The checkpoint in S3 survives, so a later run skips weights staging in previous steps.
