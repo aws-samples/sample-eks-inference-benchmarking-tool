@@ -639,7 +639,8 @@ def main() -> int:
         print("  accuracy reference captured; run the benchmark as a separate launch")
     elif written and not user_declined_provenance:
         print("=== capturing server provenance ===")
-        fill_in_provenance(written, args.context, args.namespace, pod_hint)
+        fill_in_provenance([path for path in written if not path.name.startswith("metrics-")],
+                           args.context, args.namespace, pod_hint)
     elif written:
         print("  provenance skipped (--no-provenance); results say so explicitly")
 

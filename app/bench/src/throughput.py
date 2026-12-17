@@ -24,6 +24,7 @@ import aiohttp
 
 import config
 import client
+import metrics_sampler
 import pod_balance
 from stats import percentile
 from workload import Prompt, describe_workload, prompt_stream
@@ -591,7 +592,10 @@ async def run_sweep(num_requests: int, levels: list[int]) -> list[dict]:
     rows = []
     balance: list[dict] = []
     unreachable: set[str] = set()
+    state = {"concurrency": levels[0]}
+    sampler = await metrics_sampler.start(state) if config.METRICS_INTERVAL_S else None
     for concurrency in levels:
+        state["concurrency"] = concurrency
         count = requests_for_level(num_requests, concurrency)
         note = f" ({count} requests, {count // concurrency} whole waves)" if count != num_requests \
             else ""
@@ -610,6 +614,7 @@ async def run_sweep(num_requests: int, levels: list[int]) -> list[dict]:
                   "produce")
             print("  equally unusable data. Diagnosis below.")
             break
+    await metrics_sampler.stop(sampler)
 
     print_summary_table(rows)
     client.print_token_shape(rows, config.THROUGHPUT_MAX_TOKENS, with_output_per_request=True)
