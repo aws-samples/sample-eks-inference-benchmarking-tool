@@ -30,7 +30,7 @@ async def read(session, pod: Pod) -> tuple[list[str], dict[str, float]]:
     text, error = await fetch_metrics(session, pod)
     series = {}
     for name, labels, value in parse_prometheus(text):
-        if name in VLLM_NAMES if pod.name == "vllm" else name.startswith("DCGM_FI_"):
+        if name in VLLM_NAMES if pod.name == "vllm" else name.startswith("DCGM_"):
             kept = ",".join(f'{key}="{labels[key]}"' for key in KEPT_LABELS if key in labels)
             series[f"{name}{{{kept}}}"] = value
     elapsed = f"{(time.perf_counter() - started) * 1000:.0f}"

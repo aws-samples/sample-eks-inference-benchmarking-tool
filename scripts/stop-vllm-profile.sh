@@ -33,6 +33,13 @@ kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \
 echo "==> Downloading the $PREFIX traces to $TRACE_DIR"
 aws s3 cp "s3://$WEIGHTS_BUCKET/profiles/$DEPLOYMENT/" "$TRACE_DIR/" --region "$AWS_REGION" \
   --recursive --exclude "*" --include "$PREFIX*"
-# Confirm this capture wrote the GPU worker's trace.
-echo "==> Checking for the rank0 GPU trace"
-ls -la "$TRACE_DIR"/"$PREFIX"*rank0*.pt.trace.json.gz
+# Confirm this capture wrote the GPU worker's trace, and print its path from the repository root.
+echo "==> Checking for the rank0 GPU trace, which opens in https://ui.perfetto.dev/"
+cd "$SCRIPT_DIR/.."
+ls docs/results/traces/"$DEPLOYMENT"/"$PREFIX"*rank0*.pt.trace.json.gz
+# Print this capture's rank0 kernel summary.
+echo "==> Printing the rank0 kernel summary"
+ls docs/results/traces/"$DEPLOYMENT"/"$PREFIX"*rank0*.profiler_out.txt
+# Print the DCGM and vLLM metrics file of the newest profiled benchmark run.
+echo "==> Printing the DCGM and vLLM metrics file of the profiled benchmark run"
+ls -t docs/results/metrics-*-profiled-*.txt | grep -v superseded | head -1

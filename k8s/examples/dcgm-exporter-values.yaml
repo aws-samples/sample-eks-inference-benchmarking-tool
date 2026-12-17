@@ -1,5 +1,5 @@
 #
-# Helm values for the NVIDIA DCGM Exporter on GPU nodes, exporting the GPU utilization and DCP profiling metrics that show whether serving is compute- or memory-bound. scripts/install-dcgm-exporter.sh installs it.
+# Helm values for the NVIDIA DCGM Exporter on GPU nodes, exporting the GPU utilization and DCP profiling metrics that show whether serving is compute- or memory-bound, and the power, throttle and GPU health metrics that show why. scripts/install-dcgm-exporter.sh installs it.
 #
 # SUBSTITUTE: nothing.
 resources:
@@ -18,26 +18,56 @@ tolerations:
   - key: "nvidia.com/gpu"
     operator: "Exists"
     effect: "NoSchedule"
-customMetrics: |
-  # Clocks
-  DCGM_FI_DEV_SM_CLOCK,  gauge, SM clock frequency (in MHz).
-  DCGM_FI_DEV_MEM_CLOCK, gauge, Memory clock frequency (in MHz).
-  # Power
-  DCGM_FI_DEV_POWER_USAGE, gauge, Power draw (in W).
-  # Utilization
-  DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization (in %).
-  # Memory usage
-  DCGM_FI_DEV_FB_FREE, gauge, Framebuffer memory free (in MiB).
-  DCGM_FI_DEV_FB_USED, gauge, Framebuffer memory used (in MiB).
-  # PCIe
-  DCGM_FI_PROF_PCIE_TX_BYTES, counter, Number of bytes transmitted through PCIe TX (in KB) via NVML.
-  DCGM_FI_PROF_PCIE_RX_BYTES, counter, Number of bytes received through PCIe RX (in KB) via NVML.
-  # NVLink
-  DCGM_FI_PROF_NVLINK_TX_BYTES, counter, The number of bytes of active NVLink tx (transmit) data including both header and payload.
-  DCGM_FI_PROF_NVLINK_RX_BYTES, counter, The number of bytes of active NVLink rx (read) data including both header and payload.
-  # DCP metrics
-  DCGM_FI_PROF_GR_ENGINE_ACTIVE,   gauge, Ratio of time the graphics engine is active (in %).
-  DCGM_FI_PROF_SM_ACTIVE,          gauge, The ratio of cycles an SM has at least 1 warp assigned (in %).
-  DCGM_FI_PROF_SM_OCCUPANCY,       gauge, The ratio of number of warps resident on an SM (in %).
-  DCGM_FI_PROF_PIPE_TENSOR_ACTIVE, gauge, Ratio of cycles the tensor (HMMA) pipe is active (in %).
-  DCGM_FI_PROF_DRAM_ACTIVE,        gauge, Ratio of cycles the device memory interface is active sending or receiving data (in %).
+config:
+  metrics:
+    - name: default
+      fields:
+        # Clocks
+        - {name: DCGM_FI_DEV_SM_CLOCK_HERTZ, prometheus_type: gauge, help: SM clock frequency in hertz.}
+        - {name: DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, prometheus_type: gauge, help: Memory clock frequency in hertz.}
+        # Temperature
+        - {name: DCGM_FI_DEV_GPU_TEMP_CELSIUS, prometheus_type: gauge, help: GPU temperature (in C).}
+        - {name: DCGM_FI_DEV_MEMORY_TEMP_CELSIUS, prometheus_type: gauge, help: Memory temperature (in C).}
+        # Power
+        - {name: DCGM_FI_DEV_BOARD_POWER_WATTS, prometheus_type: gauge, help: Power draw (in W).}
+        - {name: DCGM_FI_DEV_BOARD_POWER_LIMIT_ENFORCED_WATTS, prometheus_type: gauge, help: Effective board power limit enforced by the driver after all limiters (in W).}
+        - {name: DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL, prometheus_type: counter, help: Time below application clocks due to power policy in seconds.}
+        - {name: DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL, prometheus_type: counter, help: Time below application clocks due to thermal policy in seconds.}
+        - {name: DCGM_FI_DEV_GPU_ENERGY_JOULES_TOTAL, prometheus_type: counter, help: GPU energy consumed since the driver was reloaded in joules.}
+        # Utilization
+        - {name: DCGM_FI_DEV_GPU_UTIL_RATIO, prometheus_type: gauge, help: GPU utilization as a ratio.}
+        # Memory usage
+        - {name: DCGM_FI_DEV_FB_FREE_BYTES, prometheus_type: gauge, help: Free framebuffer memory in bytes.}
+        - {name: DCGM_FI_DEV_FB_USED_BYTES, prometheus_type: gauge, help: Used framebuffer memory in bytes.}
+        # Errors
+        - {name: DCGM_FI_DEV_XID_ERROR, prometheus_type: gauge, help: Value of the last XID error encountered.}
+        - {name: DCGM_EXP_XID_ERRORS_TOTAL, prometheus_type: counter, help: Total XID errors observed since the counter was last reset.}
+        # ECC
+        - {name: DCGM_FI_DEV_ECC_SBE_VOL_TOTAL, prometheus_type: counter, help: Total number of single-bit volatile ECC errors.}
+        - {name: DCGM_FI_DEV_ECC_DBE_VOL_TOTAL, prometheus_type: counter, help: Total number of double-bit volatile ECC errors.}
+        # Remapped rows
+        - {name: DCGM_FI_DEV_ROW_REMAP_UNCORRECTABLE_TOTAL, prometheus_type: counter, help: Number of remapped rows for uncorrectable errors.}
+        - {name: DCGM_FI_DEV_ROW_REMAP_FAILED, prometheus_type: gauge, help: Whether remapping of rows has failed.}
+        - {name: DCGM_FI_DEV_ROW_REMAP_PENDING, prometheus_type: gauge, help: Whether a row remap is pending until the GPU is reset.}
+        # PCIe
+        - {name: DCGM_FI_DEV_PCIE_REPLAY_TOTAL, prometheus_type: counter, help: Total number of PCIe retries.}
+        - {name: DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND, prometheus_type: gauge, help: The rate of data transmitted over the PCIe bus - including both protocol headers and data payloads - in bytes per second.}
+        - {name: DCGM_FI_PROF_PCIE_RX_BYTES_PER_SECOND, prometheus_type: gauge, help: The rate of data received over the PCIe bus - including both protocol headers and data payloads - in bytes per second.}
+        # NVLink
+        - {name: DCGM_FI_PROF_NVLINK_TX_BYTES_PER_SECOND, prometheus_type: gauge, help: The rate of data transmitted over NVLink - including both header and payload - in bytes per second.}
+        - {name: DCGM_FI_PROF_NVLINK_RX_BYTES_PER_SECOND, prometheus_type: gauge, help: The rate of data received over NVLink - including both header and payload - in bytes per second.}
+        - {name: DCGM_FI_DEV_NVLINK_RECOVERY_EVENT_TOTAL, prometheus_type: counter, help: Total number of NVLink recovery events across all links.}
+        - {name: DCGM_FI_DEV_NVLINK_RECOVERY_FAILED_TOTAL, prometheus_type: counter, help: Total number of failed NVLink recovery events across all links.}
+        # DCP metrics
+        - {name: DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO, prometheus_type: gauge, help: Ratio of time the graphics engine is active (0 to 1).}
+        - {name: DCGM_FI_PROF_SM_UTIL_RATIO, prometheus_type: gauge, help: The ratio of cycles an SM has at least 1 warp assigned (0 to 1).}
+        - {name: DCGM_FI_PROF_SM_OCCUPANCY_RATIO, prometheus_type: gauge, help: The ratio of number of warps resident on an SM (0 to 1).}
+        - {name: DCGM_FI_PROF_TENSOR_UTIL_RATIO, prometheus_type: gauge, help: Ratio of cycles any tensor pipe is active (0 to 1).}
+        - {name: DCGM_FI_PROF_DRAM_UTIL_RATIO, prometheus_type: gauge, help: Ratio of cycles the device memory interface is active sending or receiving data (0 to 1).}
+      # Reads every field each 5 seconds, so each row of a --metrics-interval 5 sample gets a fresh reading.
+      every: 5s
+      enrichment:
+        kubernetes: auto
+        container: false
+        dra: false
+        hpc_jobs: false

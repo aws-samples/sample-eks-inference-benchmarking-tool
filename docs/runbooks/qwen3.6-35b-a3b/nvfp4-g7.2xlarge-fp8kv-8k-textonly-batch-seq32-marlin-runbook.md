@@ -170,7 +170,8 @@ Profiling distorts the benchmark results. While the profiler records, it slows e
        --skip-accuracy \
        --reps 1
    ```
-3. (Optional) Stop the profiler and copy its trace to your S3 bucket and copy locally to `docs/results/traces/`.
+
+3. (Optional) Stop the profiler and copy its trace to your S3 bucket and locally to `docs/results/traces/`.
 
    ```bash
    ./scripts/stop-vllm-profile.sh qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin
