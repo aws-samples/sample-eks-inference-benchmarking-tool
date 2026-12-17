@@ -25,6 +25,7 @@ The recipe assigns one complete model to the instance's single 32 GiB GPU and ad
 | Tool calling | `qwen3_coder` parser | `--enable-auto-tool-choice`, `--tool-call-parser` |
 | Thinking | Disabled | `--default-chat-template-kwargs` |
 | Prefix caching | Disabled | `--no-enable-prefix-caching`; deploy checks `enable_prefix_caching="False"` |
+| Profiler | PyTorch profiler, traces written to `/models/vllm-profile`, at most 1,000 engine steps per trace, no Python call stacks | `--profiler-config` `torch_profiler_dir`, `max_iterations`, `torch_profiler_with_stack` |
 
 ## Create a cluster
 
@@ -78,7 +79,12 @@ If you do not already have a cluster, choose one of the following options to cre
    ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.2xlarge-fp8kv-8k-textonly-batch-seq32-marlin-deploy.sh
    ```
 
-2. Generate the accuracy gate (.JSON) that the benchmark checks against.
+2. Install the NVIDIA DCGM Exporter on the GPU nodes to record GPU metrics.
+   ```bash
+   ./scripts/install-dcgm-exporter.sh
+   ```
+
+3. Generate the accuracy gate (.JSON) that the benchmark checks against.
    ```bash
    eks-bench capture-reference \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -89,7 +95,7 @@ If you do not already have a cluster, choose one of the following options to cre
        --out-dir docs/results
    ```
 
-3. Dry-run the exact in-cluster benchmark.
+4. Dry-run the exact in-cluster benchmark.
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -101,11 +107,12 @@ If you do not already have a cluster, choose one of the following options to cre
        --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
        --out-dir docs/results \
        --no-latency \
+       --metrics-interval 5 \
        --reps 1 \
        --dry-run
    ```
 
-4. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
+5. Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags).
    ```bash
    eks-bench measure \
        --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
@@ -117,6 +124,7 @@ If you do not already have a cluster, choose one of the following options to cre
        --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
        --out-dir docs/results \
        --no-latency \
+       --metrics-interval 5 \
        --reps 1
    ```
 
@@ -132,6 +140,40 @@ Open-loop (Poisson arrivals) capacity: the request rate the server sustains with
 2. (Optional) Run the open-loop latency test.
    ```bash
    ./vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.2xlarge-fp8kv-8k-textonly-batch-seq32-marlin-server-qps.sh
+   ```
+
+## Profiling
+
+Profiling distorts the benchmark results. While the profiler records, it slows every engine step, and writing the trace afterwards takes about 2 minutes. The throughput and latency numbers from a profiled run are not valid benchmark results; use the trace only. The steps below rerun the benchmark under a separate `-profiled` label so those numbers never overwrite benchmarking results. Requires the server from the throughput test to be running.
+
+1. (Optional) Start the vLLM profiler on the inference server; it records once requests arrive.
+
+   ```bash
+   ./scripts/start-vllm-profile.sh qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin
+   ```
+
+2. (Optional) Rerun one concurrency level under a `-profiled` label while the profiler records. To trace another level, change `--concurrency`.
+
+   ```bash
+   eks-bench measure \
+       --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" \
+       --service qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin \
+       --protocol corpus --profile education_unit_deep_dive2500_2500 \
+       --instance g7.2xlarge --model-tag qwen3.6-35b-a3b \
+       --config nvfp4-fp8kv-8k-textonly-batch-seq32-marlin-profiled --quant nvfp4 \
+       --model-id qwen3.6-35b-a3b \
+       --tokenizer nvidia/Qwen3.6-35B-A3B-NVFP4 \
+       --out-dir docs/results \
+       --no-latency \
+       --metrics-interval 5 \
+       --concurrency 32 \
+       --skip-accuracy \
+       --reps 1
+   ```
+3. (Optional) Stop the profiler and copy its trace to your S3 bucket and copy locally to `docs/results/traces/`.
+
+   ```bash
+   ./scripts/stop-vllm-profile.sh qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin
    ```
 
 ## Autoscaling
@@ -168,12 +210,14 @@ kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
     -f vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.2xlarge-fp8kv-8k-textonly-batch-seq32-marlin.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-g7-2xlarge ec2nodeclass/bench-g7-2xlarge --ignore-not-found
+helm uninstall dcgm-exporter --namespace dcgm-exporter --kube-context "$EKS_CLUSTER_NAME" --ignore-not-found
 
 # If using EKS Auto Mode
 kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" delete \
     -f vllm-recipes/qwen3.6-35b-a3b/nvfp4-g7.2xlarge-fp8kv-8k-textonly-batch-seq32-marlin.yaml --ignore-not-found
 kubectl --context "$EKS_CLUSTER_NAME" delete \
     nodepool/bench-g7-2xlarge nodeclass/bench-g7-2xlarge --ignore-not-found
+helm uninstall dcgm-exporter --namespace dcgm-exporter --kube-context "$EKS_CLUSTER_NAME" --ignore-not-found
 ```
 
 ## Settings

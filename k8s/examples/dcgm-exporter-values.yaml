@@ -1,0 +1,43 @@
+#
+# Helm values for the NVIDIA DCGM Exporter on GPU nodes, exporting the GPU utilization and DCP profiling metrics that show whether serving is compute- or memory-bound. scripts/install-dcgm-exporter.sh installs it.
+#
+# SUBSTITUTE: nothing.
+resources:
+  requests:
+    memory: "512Mi"
+    cpu: "100m"
+  limits:
+    memory: "1Gi"
+    cpu: "500m"
+serviceMonitor:
+  enabled: false
+# Matches self-managed Karpenter GPU nodes only; EKS Auto Mode nodes carry eks.amazonaws.com/instance-gpu-manufacturer instead.
+nodeSelector:
+  karpenter.k8s.aws/instance-gpu-manufacturer: nvidia
+tolerations:
+  - key: "nvidia.com/gpu"
+    operator: "Exists"
+    effect: "NoSchedule"
+customMetrics: |
+  # Clocks
+  DCGM_FI_DEV_SM_CLOCK,  gauge, SM clock frequency (in MHz).
+  DCGM_FI_DEV_MEM_CLOCK, gauge, Memory clock frequency (in MHz).
+  # Power
+  DCGM_FI_DEV_POWER_USAGE, gauge, Power draw (in W).
+  # Utilization
+  DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization (in %).
+  # Memory usage
+  DCGM_FI_DEV_FB_FREE, gauge, Framebuffer memory free (in MiB).
+  DCGM_FI_DEV_FB_USED, gauge, Framebuffer memory used (in MiB).
+  # PCIe
+  DCGM_FI_PROF_PCIE_TX_BYTES, counter, Number of bytes transmitted through PCIe TX (in KB) via NVML.
+  DCGM_FI_PROF_PCIE_RX_BYTES, counter, Number of bytes received through PCIe RX (in KB) via NVML.
+  # NVLink
+  DCGM_FI_PROF_NVLINK_TX_BYTES, counter, The number of bytes of active NVLink tx (transmit) data including both header and payload.
+  DCGM_FI_PROF_NVLINK_RX_BYTES, counter, The number of bytes of active NVLink rx (read) data including both header and payload.
+  # DCP metrics
+  DCGM_FI_PROF_GR_ENGINE_ACTIVE,   gauge, Ratio of time the graphics engine is active (in %).
+  DCGM_FI_PROF_SM_ACTIVE,          gauge, The ratio of cycles an SM has at least 1 warp assigned (in %).
+  DCGM_FI_PROF_SM_OCCUPANCY,       gauge, The ratio of number of warps resident on an SM (in %).
+  DCGM_FI_PROF_PIPE_TENSOR_ACTIVE, gauge, Ratio of cycles the tensor (HMMA) pipe is active (in %).
+  DCGM_FI_PROF_DRAM_ACTIVE,        gauge, Ratio of cycles the device memory interface is active sending or receiving data (in %).

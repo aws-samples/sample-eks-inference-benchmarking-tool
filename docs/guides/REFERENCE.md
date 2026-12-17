@@ -88,6 +88,8 @@ A run with neither `--pod-accounting` nor `--spread-pods` discovers nothing and 
 | `--pod-endpoints` | none | `name=ip:port,...` of the pods behind the endpoint, validated at parse time. On a throughput-harness protocol (`corpus`, `reasoning`), each pod's vLLM counters are read before and after every level, outside the measured window, and the result gains a `PER-POD BALANCE` section and `routing` and `pod accounting` lock lines. On any other protocol it is ignored with a note. `measure-local` cannot discover pods, so accounting runs only when you pass this. |
 | `--pod-accounting` | off | Require per-pod accounting: refuse to run without `--pod-endpoints`, or on a protocol whose harness is not `throughput`. It changes nothing else. |
 | `--spread-pods` | off | Pin worker `i` to pod `i mod N` from `--pod-endpoints` instead of `--endpoint`, with per-pod accounting on. Needs `--pod-endpoints` and `--no-latency`, and a throughput-harness protocol. The lock's `routing` line reads `pods (<N> endpoints, workers round-robin)`, and the filename gains `podspread` after the config. |
+| `--metrics-interval` | `0` | Record vLLM and DCGM Exporter metrics every N seconds, tagged by concurrency level, to `metrics-<stem>.txt` beside the result. Throughput-harness protocols only; needs `./scripts/install-dcgm-exporter.sh`. Exits before sending load if either source is unreadable. `0` records none. |
+| `--concurrency` | `0` | Run the one concurrency level `N` instead of the sweep, for example to profile one level. Throughput-harness protocols only. `0` runs the sweep. |
 | `--dry-run` | off | Print the protocol lock and output paths, run nothing. Needs no server. Useful as a first step to review the conditions before spending GPU time. |
 
 ## Environment knobs
@@ -100,7 +102,7 @@ A run with neither `--pod-accounting` nor `--spread-pods` discovers nothing and 
 | `MODEL_ID` | Qwen2.5-7B FP8 path | Served-model-name. |
 | `INSTANCE_TYPE` / `QUANTIZATION` | `unknown` / `fp8` | Tags recorded in the result header. |
 | `CONCURRENCY_SWEEP` | `1,8,32,128,256,512` | Levels to sweep. Protocols must use the canonical list. |
-| `CONCURRENCY` | `0` | Run a single level instead of the sweep; `0` means sweep. |
+| `CONCURRENCY` | `0` | Run a single level instead of the sweep; `0` means sweep. The suite sets it from `--concurrency` when that is given. |
 | `MAX_TOKENS` | `150` throughput / `256` latency | Output cap per request. A profile overrides this. |
 | `NUM_REQUESTS` | `100` throughput / `50` latency | Request floor per level, never a cap. |
 | `MIN_DURATION_S` | `60` throughput / `120` arrival-rate | Bare-harness duration floor per level. Protocol locks override it: `corpus=0`, `reasoning=90`, and `server_qps=120`. Latency protocols use their own sample floors rather than this duration setting. |
@@ -111,6 +113,8 @@ A run with neither `--pod-accounting` nor `--spread-pods` discovers nothing and 
 | `THROUGHPUT_MIN_WAVES` | `2` | Minimum whole waves per level. |
 | `POD_ENDPOINTS` | empty | `name=ip:port,...` of the pods whose vLLM counters the throughput harness reads around each level. Empty reads none. The suite always sets it from `--pod-endpoints`, overwriting any inherited value. |
 | `THROUGHPUT_ROUTING` | `service` | `service` sends every request to `VLLM_API_URL`; `pods` pins worker `i` to `POD_ENDPOINTS` entry `i mod N` and needs `POD_ENDPOINTS`. The suite always sets it, to `pods` only under `--spread-pods`. |
+| `METRICS_INTERVAL_S` | `0` | Seconds between vLLM and DCGM metrics samples during a throughput sweep; `0` records none. The suite always sets it from `--metrics-interval`, overwriting any inherited value. |
+| `METRICS_FILE` | empty | File the samples append to. The suite sets it to `metrics-<stem>.txt` in `--out-dir`. |
 | `PROMPT_PROFILE` | unset | Pinned profile name. Takes precedence over the generated modes. |
 | `PROMPT_IMAGES` | empty | Synthetic images added to each prompt of the `PROMPT_PROFILE` text profile, as `NxWxH`, e.g. `1x512x384`. Empty adds none. The suite always sets it from `--images` and `--image-size`, overwriting any inherited value. |
 | `PROMPT_MODE` | `unique` | Generated-prompt fallback: `unique`, `legacy`, `shared_prefix`. |
