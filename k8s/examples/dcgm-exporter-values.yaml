@@ -3,7 +3,7 @@
 # Each "Read:" comment says how to interpret its field during an inference load test. For counters, read the change over a time window, not the absolute value.
 # The field names are the canonical names DCGM Exporter chart 4.10.0 ships, which scripts/install-dcgm-exporter.sh pins; older exporter versions use deprecated names and may reject these.
 #
-# SUBSTITUTE: nothing.
+# SUBSTITUTE: n/a.
 resources:
   requests:
     memory: "512Mi"
