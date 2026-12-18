@@ -6,12 +6,12 @@ set -euo pipefail
 DEPLOYMENT=${1:?Pass the vLLM deployment name, for example qwen36-vllm-g7-2xl-nvfp4-8k-batch-seq32-marlin}
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 TRACE_DIR="$SCRIPT_DIR/../docs/results/traces/$DEPLOYMENT"
-# Read and remove the capture prefix start-vllm-profile.sh recorded, which fails if the profiler was not started.
+# Read the capture prefix start-vllm-profile.sh recorded, which fails if the profiler was not started.
 echo "==> Reading the capture prefix on $DEPLOYMENT"
 PREFIX=$(kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \
   deployment/"$DEPLOYMENT" \
   --container vllm \
-  -- sh -c 'cat /models/vllm-profile-prefix && rm /models/vllm-profile-prefix')
+  -- cat /models/vllm-profile-prefix)
 # Stop the profiler, which returns once the traces are written.
 echo "==> Stopping the vLLM profiler and writing the $PREFIX traces"
 kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \
@@ -33,8 +33,14 @@ kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \
 echo "==> Downloading the $PREFIX traces to $TRACE_DIR"
 aws s3 cp "s3://$WEIGHTS_BUCKET/profiles/$DEPLOYMENT/" "$TRACE_DIR/" --region "$AWS_REGION" \
   --recursive --exclude "*" --include "$PREFIX*"
+# Remove the capture prefix, so eks-bench measure runs without -profiled again.
+echo "==> Removing the capture prefix on $DEPLOYMENT"
+kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" exec \
+  deployment/"$DEPLOYMENT" \
+  --container vllm \
+  -- rm /models/vllm-profile-prefix
 # Confirm this capture wrote the GPU worker's trace, and print its path from the repository root.
-echo "==> Checking for the rank0 GPU trace, which opens in https://ui.perfetto.dev/"
+echo "==> Checking for the rank0 GPU trace, which opens in https://ui.perfetto.dev/; no trace means the profiler saw no load"
 cd "$SCRIPT_DIR/.."
 ls docs/results/traces/"$DEPLOYMENT"/"$PREFIX"*rank0*.pt.trace.json.gz
 # Print this capture's rank0 kernel summary.

@@ -69,6 +69,22 @@ def require_service(context: str, namespace: str, service: str) -> None:
         sys.exit(f"PREFLIGHT FAIL: Service {service!r} not found in {namespace}: {error}")
 
 
+def refuse_profiler_mismatch(args: argparse.Namespace, forwarded: list[str], pod: str | None) -> None:
+    """Exit 1 before any load unless a capture is armed exactly when --config ends in -profiled."""
+    profiled = (forwarded_value(forwarded, "--config") or "").endswith("-profiled")
+    target = f"pod/{pod}" if pod else f"svc/{args.service}"
+    out, error = kubectl(args.context, args.namespace, "exec", target, "-c", "vllm", "--", "sh",
+                         "-c", "cat /models/vllm-profile-prefix 2>/dev/null || true")
+    if error:
+        sys.exit(f"PREFLIGHT FAIL: cannot read the profiler capture marker on {target}: {error}")
+    if out.strip() and not profiled:
+        sys.exit(f"PREFLIGHT FAIL: profiler capture {out.strip()} is armed on {target}; run "
+                 "./scripts/stop-vllm-profile.sh <deployment> before a run without -profiled")
+    if profiled and not out.strip():
+        sys.exit("PREFLIGHT FAIL: --config ends in -profiled but no profiler capture is armed; "
+                 "run ./scripts/start-vllm-profile.sh <deployment> first")
+
+
 # ---------------------------------------------------------------------------- #
 #                                POD ENDPOINTS                                 #
 # ---------------------------------------------------------------------------- #
@@ -606,6 +622,7 @@ def main() -> int:
         return 0
 
     require_service(args.context, args.namespace, args.service)
+    refuse_profiler_mismatch(args, forwarded, pod_hint)
 
     payload_file = repo / f".bench-payload-{stamp}.b64"
     try:

@@ -55,6 +55,8 @@ These are the flags that place the run in the cluster. Everything `measure` does
 
 A run with neither `--pod-accounting` nor `--spread-pods` discovers nothing and reads no `/metrics`. Passing `--pod-endpoints` yourself skips discovery.
 
+Before sending load, `measure` exits 1 if `scripts/start-vllm-profile.sh` has armed a capture and `--config` does not end in `-profiled`, or if `--config` ends in `-profiled` and no capture is armed.
+
 ## `measure-local` flags
 
 `measure` accepts every flag below as well, forwarding it to the in-cluster runner.
