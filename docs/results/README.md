@@ -16,6 +16,7 @@ For example, `glm-5.2-nvfp4-p6-b300.48xlarge-corpus-legacy_corpus.txt` is a `cor
 - **Include `<config>` only to resolve a genuine collision**, naming the axis that differs: `-p2p-phb`, `-p2p-shm`, `-2node`, `-kvscales`, `-aligned`.
 - **`-openloop`** is appended for the `server_qps` protocol, so an open-loop result is not read as a closed-loop one.
 - **`-img<N>x<W>x<H>`** precedes the protocol in a `--images` run, for example `-img1x512x384-corpus-rag_document`, so a `<stem>-corpus-*` glob never matches an image run.
+- **`metrics-<stem>.txt`** holds the vLLM and DCGM metrics samples of a `--metrics-interval` run, one row per sample tagged with its concurrency level. The prefix keeps it out of every `<stem>*` glob.
 - **No subdirectories and no `.md` summaries.** `traces/` is the one exception, holding profiler output, and it is gitignored as well: a single `.nsys-rep` can reach 132 MiB, which is over GitHub's per-file limit.
 - **`-repN` is not part of the convention.** A run writes one file, the aggregate, with every rep's numbers inside it under `per-rep raw values`. Older local files may carry `-rep1`, `-rep2`, `-rep3` from a suite version that wrote each rep separately.
 

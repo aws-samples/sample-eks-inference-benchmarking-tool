@@ -954,6 +954,8 @@ def build_env(args, protocol: dict, profile: dict | None) -> dict:
         "THROUGHPUT_ROUTING": "pods" if args.spread_pods else "service",
         "POD_ENDPOINTS": args.pod_endpoints,
         "PROMPT_IMAGES": "x".join(str(value) for value in image_setting(args) or ()),
+        "METRICS_INTERVAL_S": f"{args.metrics_interval:g}",
+        "CONCURRENCY": str(args.concurrency or env.get("CONCURRENCY", 0)),
     })
     return env
 
@@ -1852,8 +1854,15 @@ def parse_args() -> argparse.Namespace:
                              "instead of going through the Service, with per-pod accounting on. "
                              "The result file gets -podspread in its name and compares only with "
                              "other podspread results. Needs --no-latency.")
+    parser.add_argument("--metrics-interval", type=float, default=0, metavar="SECONDS",
+                        help="record vLLM and DCGM Exporter metrics every SECONDS to "
+                             "metrics-<stem>.txt, each row tagged with its concurrency level")
+    parser.add_argument("--concurrency", type=int, default=0, metavar="N",
+                        help="run the one concurrency level N instead of the sweep")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if (args.metrics_interval or args.concurrency) and config.PROTOCOLS[args.protocol]["harness"] != "throughput":
+        parser.error(f"--metrics-interval and --concurrency need a throughput-harness protocol (corpus, reasoning), not {args.protocol!r}.")
     # Checked before the sweep, so a missing namespace cannot surface after the GPU time is spent.
     if not args.namespace and not args.no_provenance:
         parser.error("--namespace is required to capture server provenance. Pass the namespace "
@@ -2077,12 +2086,16 @@ def main() -> int:
     # Resolved before the stem, because an overridden latency target belongs in the filename.
     env = build_env(args, protocol, profile)
     stem = output_stem(args, protocol, env)
+    metrics_path = out_dir / f"metrics-{stem}.txt"
+    env["METRICS_FILE"] = str(metrics_path.resolve())
 
     # Recorded before the lock so it reports measured sizes, and only when --tokenizer was given.
     if args.tokenizer and args.profile:
         print(f"  {verify_profiles.ensure_counts(args.tokenizer)}")
 
     lock = build_lock(args, protocol, profile, env)
+    if args.metrics_interval:
+        lock.append(f"  metrics       : every {args.metrics_interval:g} s to {metrics_path.name}")
     print("\n".join(lock))
 
     # A throughput sweep is non-streaming, so TTFT/TPOT/ITL come from a second pass in its own table.
@@ -2114,6 +2127,7 @@ def main() -> int:
     lock += probe_lines
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    preserve_existing(metrics_path)
 
     per_rep: list[dict[int, dict]] = []
     latency_per_rep: list[dict[int, dict]] = []

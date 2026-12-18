@@ -20,7 +20,8 @@
 * Pass `--pod` explicitly whenever more than one vLLM pod shares the namespace.
 * Keep runbook claims in sync with the recipes they describe, and cite the field each one comes from.
 * Write every instruction a runbook needs into that runbook. Link to a file as a reference, never as a substitute for the steps. Cross-references also hide divergence: the FP8 runbook inherited a RAID0 launch template from the BF16 one that its recipes do not need.
-* Keep a runbook to its established sections and nothing else: `Capacity sizing`, `Create a cluster`, `Before you begin`, `Quickstart`, `Throughput test`, `Latency test`, `Tear down`. Compare against a sibling runbook before adding a heading.
+* Keep a runbook to its established sections and nothing else: `Capacity sizing`, `Create a cluster`, `Before you begin`, `Quickstart`, `Throughput test`, `Latency test`, the optional `Profiling`, `Tear down`. Compare against a sibling runbook before adding a heading.
+* Add the optional `Profiling` section, after `Latency test`, only to a runbook whose recipe sets `--profiler-config`. Open it with this paragraph, word for word: "Profiling distorts the benchmark results. While the profiler records, it slows every engine step, and writing the trace afterwards takes about 2 minutes. The throughput and latency numbers from a profiled run are not valid benchmark results; use the trace only. The step below reruns the benchmark under a separate `-profiled` label so those numbers never overwrite benchmarking results. Requires the server from the throughput test to be running." Follow it with three steps, each run in the foreground: `./scripts/start-vllm-profile.sh <deployment>`, which arms the profiler and records the capture's prefix on the server; the throughput test's `eks-bench measure` command with `-profiled` appended to `--config`, plus `--concurrency <level>` and `--skip-accuracy`; then `./scripts/stop-vllm-profile.sh <deployment>`, which stops the profiler, uploads that capture's traces to `s3://<weights bucket>/profiles/<deployment>/`, downloads them to `docs/results/traces/<deployment>/`, and fails when the server holds no started capture or no rank0 trace.
 * Before finishing any change, compare every new or edited doc, script and YAML with a sibling of the same kind, and match its format: headings and their order, step wording, header comments, placeholders, and the script template.
 * Make each Quickstart step one sentence followed by its command, around 10 to 15 words, saying what the step does and what it acts on, such as the claim, bucket or server. Do not cut it so far that the reader cannot tell what will happen. Keep skip conditions, GPU counts and caveats out of the step and out of prose between the steps. The one exception is a trailing `**Note:**` sentence on step 3, step 4 or the capacity step that gives the EKS Auto Mode alternative.
 * Write each `Before you begin` bullet as one line: a bulleted markdown link whose text is an imperative phrase and whose target is the relative path, with at most a short parenthetical caveat. The linked file carries the explanation; the bullet does not.
@@ -87,6 +88,7 @@ Use these sentences for runbook steps, word for word, in the order the steps occ
 | Deploy | Deploy the inference server and confirm it serves the model. |
 | Deploy, pinned | Deploy the inference server on `GPU_NODE` and confirm it serves the model. |
 | Deploy, replicas | Deploy eight vLLM inference server replicas and confirm they serve the model. |
+| DCGM Exporter | Install the NVIDIA DCGM Exporter on the GPU nodes to record GPU metrics. |
 | NVMe check | Confirm `/models` is on the NVMe RAID0 array, not the EBS root volume. |
 | KV cache check | Confirm the KV cache is FP8 and record the KV pool size. |
 | NCCL check | Confirm no NCCL transport override is set and NCCL chose P2P, not SHM. |
@@ -96,6 +98,9 @@ Use these sentences for runbook steps, word for word, in the order the steps occ
 | Benchmark | Run the benchmark in-cluster. If needed, repeat per protocol, changing `--protocol` and `--profile`. For CLI configurations, see `` [`docs/guides/REFERENCE.md`](../../guides/REFERENCE.md#measure-flags) ``. |
 | Optional pair | (Optional) Dry-run the NVIDIA AIPerf cross-client calibration. / (Optional) Run the NVIDIA AIPerf cross-client calibration. |
 | Optional pair | (Optional) Dry-run the open-loop latency test. / (Optional) Run the open-loop latency test. |
+| Profiling, start | (Optional) Start the vLLM profiler on the inference server; it records once requests arrive. |
+| Profiling, run | (Optional) Rerun one concurrency level under a `-profiled` label while the profiler records. To trace another level, change `--concurrency`. |
+| Profiling, stop | (Optional) Stop the profiler and copy its trace to your S3 bucket and `docs/results/traces/`. |
 
 ## Script templates
 

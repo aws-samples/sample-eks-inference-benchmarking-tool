@@ -1,0 +1,106 @@
+#
+# Helm values for the NVIDIA DCGM Exporter on GPU nodes, exporting the GPU utilization and DCP profiling metrics that show whether serving is compute- or memory-bound, and the power, throttle and GPU health metrics that show why. scripts/install-dcgm-exporter.sh installs it.
+# Each "Read:" comment says how to interpret its field during an inference load test. For counters, read the change over a time window, not the absolute value.
+# The field names are the canonical names DCGM Exporter chart 4.10.0 ships, which scripts/install-dcgm-exporter.sh pins; older exporter versions use deprecated names and may reject these.
+#
+# SUBSTITUTE: nothing.
+resources:
+  requests:
+    memory: "512Mi"
+    cpu: "100m"
+  limits:
+    memory: "1Gi"
+    cpu: "500m"
+serviceMonitor:
+  enabled: false
+# Matches self-managed Karpenter GPU nodes only; EKS Auto Mode nodes carry eks.amazonaws.com/instance-gpu-manufacturer instead.
+nodeSelector:
+  karpenter.k8s.aws/instance-gpu-manufacturer: nvidia
+tolerations:
+  - key: "nvidia.com/gpu"
+    operator: "Exists"
+    effect: "NoSchedule"
+config:
+  metrics:
+    - name: default
+      fields:
+        # Clocks
+        # Read: a clock drop under load while power sits at the enforced limit means the GPU is power-capped.
+        - {name: DCGM_FI_DEV_SM_CLOCK_HERTZ, prometheus_type: gauge, help: SM clock frequency in hertz.}
+        # Read: memory clocks usually stay fixed under load, unlike SM clocks; a drop is unexpected, so check temperature and the health fields.
+        - {name: DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, prometheus_type: gauge, help: Memory clock frequency in hertz.}
+        # Temperature
+        # Read: context for the thermal throttle counter; temperature alone is not a fault.
+        - {name: DCGM_FI_DEV_GPU_TEMP_CELSIUS, prometheus_type: gauge, help: GPU temperature (in C).}
+        # Read: GPU memory temperature; read it with the thermal throttle counter.
+        - {name: DCGM_FI_DEV_MEMORY_TEMP_CELSIUS, prometheus_type: gauge, help: Memory temperature (in C).}
+        # Power
+        # Read: power pinned at the enforced limit during load means throughput is capped by power.
+        - {name: DCGM_FI_DEV_BOARD_POWER_WATTS, prometheus_type: gauge, help: Power draw (in W).}
+        # Read: the ceiling to compare power draw against.
+        - {name: DCGM_FI_DEV_BOARD_POWER_LIMIT_ENFORCED_WATTS, prometheus_type: gauge, help: Effective board power limit enforced by the driver after all limiters (in W).}
+        # Read: seconds power-capped; compare its change over a test window with the window's length. Reaching the limit under heavy load is normal and means power, not compute or memory, is the limiter.
+        - {name: DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL, prometheus_type: counter, help: Time below application clocks due to power policy in seconds.}
+        # Read: seconds heat-capped; any rise during load points to cooling, not the workload.
+        - {name: DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL, prometheus_type: counter, help: Time below application clocks due to thermal policy in seconds.}
+        # Read: the change over a window divided by output tokens gives joules per token.
+        - {name: DCGM_FI_DEV_GPU_ENERGY_JOULES_TOTAL, prometheus_type: counter, help: GPU energy consumed since the driver was reloaded in joules.}
+        # Utilization
+        # Read: share of time any kernel runs; it reads near 1 even when the GPU is waiting on memory, so never use it for capacity.
+        - {name: DCGM_FI_DEV_GPU_UTIL_RATIO, prometheus_type: gauge, help: GPU utilization as a ratio.}
+        # Memory usage
+        # Read: flat by design under vLLM, which reserves memory at startup; a change mid-run means another process or a restart.
+        - {name: DCGM_FI_DEV_FB_FREE_BYTES, prometheus_type: gauge, help: Free framebuffer memory in bytes.}
+        # Read: see FB_FREE; a change mid-run means another process or a restart.
+        - {name: DCGM_FI_DEV_FB_USED_BYTES, prometheus_type: gauge, help: Used framebuffer memory in bytes.}
+        # Errors
+        # Read: the last GPU fault code, 0 or absent when healthy depending on the exporter version; match its timestamp to error or 5xx windows.
+        - {name: DCGM_FI_DEV_XID_ERROR, prometheus_type: gauge, help: Value of the last XID error encountered.}
+        # Read: GPU faults per code; any rise in a window is a fault. Absent until the first fault is observed.
+        - {name: DCGM_EXP_XID_ERRORS_TOTAL, prometheus_type: counter, help: Total XID errors observed since the counter was last reset.}
+        # ECC
+        # Read: corrected memory errors; a steadily rising count is a hardware-validation signal.
+        - {name: DCGM_FI_DEV_ECC_SBE_VOL_TOTAL, prometheus_type: counter, help: Total number of single-bit volatile ECC errors.}
+        # Read: uncorrectable memory errors; any rise is a memory fault.
+        - {name: DCGM_FI_DEV_ECC_DBE_VOL_TOTAL, prometheus_type: counter, help: Total number of double-bit volatile ECC errors.}
+        # Remapped rows
+        # Read: memory degradation; any rise means rows were retired after uncorrectable errors.
+        - {name: DCGM_FI_DEV_ROW_REMAP_UNCORRECTABLE_TOTAL, prometheus_type: counter, help: Number of remapped rows for uncorrectable errors.}
+        # Read: 1 means the GPU could not retire a bad memory row and needs service.
+        - {name: DCGM_FI_DEV_ROW_REMAP_FAILED, prometheus_type: gauge, help: Whether remapping of rows has failed.}
+        # Read: 1 means the GPU needs a reset to apply a memory row remap.
+        - {name: DCGM_FI_DEV_ROW_REMAP_PENDING, prometheus_type: gauge, help: Whether a row remap is pending until the GPU is reset.}
+        # PCIe
+        # Read: any rise means a PCIe link signal-integrity problem.
+        - {name: DCGM_FI_DEV_PCIE_REPLAY_TOTAL, prometheus_type: counter, help: Total number of PCIe retries.}
+        # Read: GPU-to-host traffic; it should stay low under tensor parallelism, and a spike during tensor-parallel steps suggests GPU-to-GPU traffic is falling back from NVLink to PCIe.
+        - {name: DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND, prometheus_type: gauge, help: The rate of data transmitted over the PCIe bus - including both protocol headers and data payloads - in bytes per second.}
+        # Read: host-to-GPU traffic, such as prompt inputs; see PCIE_TX for the NVLink fallback signal.
+        - {name: DCGM_FI_PROF_PCIE_RX_BYTES_PER_SECOND, prometheus_type: gauge, help: The rate of data received over the PCIe bus - including both protocol headers and data payloads - in bytes per second.}
+        # NVLink
+        # Read: tensor-parallel all-reduce traffic; if it plateaus while tensor and DRAM activity fall as TP grows, the GPUs are waiting on communication. Reads 0 on single-GPU nodes.
+        - {name: DCGM_FI_PROF_NVLINK_TX_BYTES_PER_SECOND, prometheus_type: gauge, help: The rate of data transmitted over NVLink - including both header and payload - in bytes per second.}
+        # Read: see NVLINK_TX.
+        - {name: DCGM_FI_PROF_NVLINK_RX_BYTES_PER_SECOND, prometheus_type: gauge, help: The rate of data received over NVLink - including both header and payload - in bytes per second.}
+        # Read: any rise briefly stalls tensor-parallel steps, which shows up as latency spikes.
+        - {name: DCGM_FI_DEV_NVLINK_RECOVERY_EVENT_TOTAL, prometheus_type: counter, help: Total number of NVLink recovery events across all links.}
+        # Read: any rise means a link went down, which breaks GPU-to-GPU communication and can produce request errors.
+        - {name: DCGM_FI_DEV_NVLINK_RECOVERY_FAILED_TOTAL, prometheus_type: counter, help: Total number of failed NVLink recovery events across all links.}
+        # DCP metrics
+        # Read: share of time the GPU's compute engine runs any kernel ("graphics engine" is NVIDIA's name for it, not rendering); a large gap above SM_UTIL points to small or serialized kernels.
+        - {name: DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO, prometheus_type: gauge, help: Ratio of time the graphics engine is active (0 to 1).}
+        # Read: below about 0.5, the GPU is underfed by scheduling, batching or the host.
+        - {name: DCGM_FI_PROF_SM_UTIL_RATIO, prometheus_type: gauge, help: The ratio of cycles an SM has at least 1 warp assigned (0 to 1).}
+        # Read: in memory-bound token generation, higher hides memory latency better; it rises with batch size.
+        - {name: DCGM_FI_PROF_SM_OCCUPANCY_RATIO, prometheus_type: gauge, help: The ratio of number of warps resident on an SM (0 to 1).}
+        # Read: rising while DRAM_UTIL falls means compute-bound, typical of long-prompt processing.
+        - {name: DCGM_FI_PROF_TENSOR_UTIL_RATIO, prometheus_type: gauge, help: Ratio of cycles any tensor pipe is active (0 to 1).}
+        # Read: about 0.8 is the practical ceiling; high with low TENSOR_UTIL means token generation is memory-bound.
+        - {name: DCGM_FI_PROF_DRAM_UTIL_RATIO, prometheus_type: gauge, help: Ratio of cycles the device memory interface is active sending or receiving data (0 to 1).}
+      # Reads every field each 5 seconds, so each row of a --metrics-interval 5 sample gets a fresh reading.
+      every: 5s
+      enrichment:
+        kubernetes: auto
+        container: false
+        dra: false
+        hpc_jobs: false

@@ -168,6 +168,10 @@ POD_ENDPOINTS = env_str("POD_ENDPOINTS", "")
 
 # "service" sends every request through VLLM_API_URL; "pods" pins worker i to POD_ENDPOINTS entry i mod N.
 THROUGHPUT_ROUTING = env_str("THROUGHPUT_ROUTING", "service")
+# Seconds between vLLM and DCGM metrics samples during the sweep; 0 records none.
+METRICS_INTERVAL_S = env_float("METRICS_INTERVAL_S", 0.0)
+# File the samples append to, set by the suite beside the result file.
+METRICS_FILE = env_str("METRICS_FILE", "")
 
 
 # ---------------------------------------------------------------------------- #

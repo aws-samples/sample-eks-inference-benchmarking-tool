@@ -97,6 +97,7 @@ spec:
                 --tool-call-parser qwen3_coder
                 --no-enable-prefix-caching
                 --scheduling-policy fcfs
+                --profiler-config '{"profiler": "torch", "torch_profiler_dir": "/models/vllm-profile", "max_iterations": 1000, "torch_profiler_with_stack": false}'
                 --port 8000
               )
               exec vllm serve "${ARGS[@]}"
