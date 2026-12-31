@@ -25,6 +25,7 @@ FP8_E4M3_MAX = 448.0
 # Quantization config per requested format.
 QUANT_CONFIGS = {
     "fp8": "FP8_DEFAULT_CFG",
+    "fp8_pc_pt": "FP8_PER_CHANNEL_PER_TOKEN_CFG",
     "int8": "INT8_DEFAULT_CFG",
     "awq": "INT4_AWQ_CFG",
 }

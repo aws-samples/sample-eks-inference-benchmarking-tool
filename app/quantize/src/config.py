@@ -35,7 +35,7 @@ def env_csv(name: str, default: str = "") -> list[str]:
 # HuggingFace model ID or local path to quantize.
 MODEL_ID = env_str("MODEL_ID", "/models/quantized/Qwen2.5-7B-Instruct-fp8")
 
-# Target quantization format: fp8, int8, or awq.
+# Target quantization format: fp8, fp8_pc_pt, int8, or awq.
 QUANTIZATION_FORMAT = env_str("QUANTIZATION_FORMAT", "fp8")
 
 # HuggingFace token for gated model access.

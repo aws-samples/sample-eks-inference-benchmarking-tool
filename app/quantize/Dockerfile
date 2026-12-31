@@ -1,6 +1,6 @@
-# Quantizer image on NVIDIA PyTorch 25.08, which ships torch 2.8 (required by nvidia-modelopt) and
-# the Blackwell CUDA kernels.
-FROM --platform=linux/amd64 nvcr.io/nvidia/pytorch:25.08-py3
+# Quantizer image on NVIDIA PyTorch 26.11, which ships torch 2.15.0a0, Model Optimizer 0.47.1,
+# and the Blackwell CUDA kernels.
+FROM --platform=linux/amd64 nvcr.io/nvidia/pytorch:26.11-py3
 
 WORKDIR /app
 

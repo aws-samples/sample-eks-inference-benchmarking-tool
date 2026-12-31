@@ -26,11 +26,14 @@ import sys
 # safetensors dtype tags that mean the tensor really was cast, per quantization format.
 QUANTIZED_DTYPES = {
     "fp8": {"F8_E4M3", "F8_E5M2"},
+    "fp8_pc_pt": {"F8_E4M3", "F8_E5M2"},
     "int8": {"I8"},
 }
 
 # Formats whose weight dtype cannot be asserted this simply; packed 4-bit lands in an integer tensor.
 DTYPE_CHECK_SKIPPED = {"awq", "int4", "nvfp4", "mxfp4"}
+# quant_algo values whose activations are scaled per token at serve time, so no input_scale is stored.
+DYNAMIC_ACTIVATION_ALGOS = {"FP8_PER_CHANNEL_PER_TOKEN"}
 
 HIGH_PRECISION_DTYPES = {"BF16", "F16", "F32", "F64"}
 
@@ -111,6 +114,9 @@ def declares_quantization(model_config, quant_config) -> bool:
     if find_key(model_config, "quantization_config") is not None:
         return True
     return bool(find_key(quant_config, "quant_algo"))
+def declares_dynamic_activations(quant_config) -> bool:
+    """Whether hf_quant_config.json declares activations quantized per token at serve time."""
+    return str(find_key(quant_config, "quant_algo")).upper() in DYNAMIC_ACTIVATION_ALGOS
 
 
 def matching_weights(weights: dict, pattern: str) -> list[str]:
@@ -174,6 +180,15 @@ def check_calibration(tensors: dict) -> Findings:
                  "Calibration did not run, and static-activation quantization without it is "
                  "invalid."], [])
     return ([], [f"{len(scales)} input_scale tensors present, so calibration ran"])
+def check_dynamic_activations(quant_config) -> Findings:
+    """Dynamic-activation quantization stores no input_scale tensors."""
+    return ([], [f"quant_algo={find_key(quant_config, 'quant_algo')!r} quantizes activations per "
+                 f"token at serve time, so no input_scale tensors are expected"])
+def check_activation_scales(tensors: dict, quant_config) -> Findings:
+    """Confirm the activation scales the declared quant_algo implies."""
+    if declares_dynamic_activations(quant_config):
+        return check_dynamic_activations(quant_config)
+    return check_calibration(tensors)
 
 
 def check_one_exclusion(weights: dict, pattern: str) -> Findings:
@@ -220,7 +235,7 @@ def verify(checkpoint_dir: str, fmt: str, exclude_patterns: list[str],
         check_exclusions(weights, exclude_patterns),
     ]
     if expect_calibrated:
-        results.append(check_calibration(tensors))
+        results.append(check_activation_scales(tensors, quant_config))
 
     problems = [p for found, _ in results for p in found]
     notes = [n for _, seen in results for n in seen]

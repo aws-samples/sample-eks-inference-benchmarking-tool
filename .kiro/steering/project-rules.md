@@ -26,7 +26,7 @@
 * Make each Quickstart step one sentence followed by its command, around 10 to 15 words, saying what the step does and what it acts on, such as the claim, bucket or server. Do not cut it so far that the reader cannot tell what will happen. Keep skip conditions, GPU counts and caveats out of the step and out of prose between the steps. The one exception is a trailing `**Note:**` sentence on step 3, step 4 or the capacity step that gives the EKS Auto Mode alternative.
 * Write each `Before you begin` bullet as one line: a bulleted markdown link whose text is an imperative phrase and whose target is the relative path, with at most a short parenthetical caveat. The linked file carries the explanation; the bullet does not.
 * Split a function once it needs a second `try`/`except` or a second conditional variable, and compose small named helpers instead. Each check in `verify_checkpoint.py` is its own function returning `(problems, notes)`, and `verify()` only concatenates them, so a new check is a new function rather than another branch.
-* Write each deploy-script step as a comment describing it, an `echo`, then the command. Use no `if`, loops, or guard blocks: `set -euo pipefail` already stops the script when a step fails, so a check is a plain command such as `kubectl logs ... | grep "Using AttentionBackendEnum.FLASHINFER backend"`. A long-running command may run in the background, but keep it to one tidy line.
+* Write each deploy-script step as a comment describing it, an `echo`, then the command. Use no `if`, loops, or guard blocks: `set -euo pipefail` already stops the script when a step fails, so a check is a plain command such as `kubectl logs ... | grep -E "attention +\| +[0-9]+ \| FLASHINFER "`. That pattern matches the backend table vLLM v0.36.0 prints; vLLM v0.29.0 printed `Using AttentionBackendEnum.<BACKEND> backend` instead. A long-running command may run in the background, but keep it to one tidy line.
 * Open every runbook's Quickstart with the same three steps: export the variables the scripts read, install the `eks-bench` CLI into `.venv` with `pip install -e '.[tokenizer]'`, then run `./scripts/install-prerequisites.sh`. End step 3's sentence with "**Note:** If you created an EKS Auto Mode cluster, run `./scripts/install-prerequisites-auto-mode.sh` instead."
 * Make Quickstart step 4 `./scripts/setup-pod-identity.sh <model>-bench` in every runbook whose recipe reads S3 through Pod Identity. End its sentence with "**Note:** EKS Auto Mode already includes the Pod Identity Agent, so on an Auto Mode cluster this script only creates the IAM role, S3 grant and ServiceAccount association." Never list the Pod Identity Agent or the association as `Before you begin` bullets.
 * Create an AWS resource in a script with one `describe || create` line, so a rerun keeps what exists and still exits 0. This is the only guard a script may use.
@@ -149,7 +149,7 @@ echo "==> Confirming the attention backend is <BACKEND>"
 kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" logs \
   deployment/<deployment> \
   --container vllm \
-  | grep "Using AttentionBackendEnum.<BACKEND> backend"
+  | grep -E "attention +\| +[0-9]+ \| <BACKEND> "
 # Validate the serving manifest.
 echo "==> Validating the <Model> serving manifest"
 eks-bench validate-manifests \
