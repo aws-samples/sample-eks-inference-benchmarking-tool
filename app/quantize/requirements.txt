@@ -1,5 +1,5 @@
 # Quantization tool dependencies.
-# Installed on top of the nvcr.io/nvidia/pytorch:25.08-py3 base image.
+# Installed on top of the nvcr.io/nvidia/pytorch:26.11-py3 base image.
 #
 # nvidia-modelopt[torch] (not [all]) avoids pulling in the 'datasets' package,
 # which conflicts with the dill version pinned in the base image.

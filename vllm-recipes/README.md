@@ -74,8 +74,16 @@ Every recipe passes `--no-enable-prefix-caching`, so its benchmarks measure unca
 
 | Runbook | Instance | Weights Precision | KV Precision | Attention backend | GPUs | Parallelism | Kubernetes resources | Image |
 |:---|:---|:---|:---|:---|:---|:---|:---|:---|
+| [Runbook](../docs/runbooks/gemma4-e4b/fp8-g7.2xlarge-attn-triton-runbook.md) | `g7.2xlarge` | FP8 | BF16 | `TRITON_ATTN` | 1x RTX PRO 4500 | N/A | Deployment, Service | Upstream vLLM |
 | [Runbook](../docs/runbooks/gemma4-e4b/fp8-g7e.2xlarge-fp8kv-attn-triton-runbook.md) | `g7e.2xlarge` | FP8 | FP8 | `TRITON_ATTN` | 1x RTX PRO 6000 | N/A | Deployment, Service | Upstream vLLM |
 | [Runbook](../docs/runbooks/gemma4-e4b/fp8-p5.4xlarge-fp8kv-attn-triton-runbook.md) | `p5.4xlarge` | FP8 | FP8 | `TRITON_ATTN` | 1x H100 | N/A | Deployment, Service | Upstream vLLM |
+
+### Gemma 4 12B
+
+| Runbook | Instance | Weights Precision | KV Precision | Attention backend | GPUs | Parallelism | Kubernetes resources | Image |
+|:---|:---|:---|:---|:---|:---|:---|:---|:---|
+| [Runbook](../docs/runbooks/gemma4-12b/fp8-g7.2xlarge-attn-triton-runbook.md) | `g7.2xlarge` | FP8 | BF16 | `TRITON_ATTN` | 1x RTX PRO 4500 | N/A | Deployment, Service | Upstream vLLM |
+| [Runbook](../docs/runbooks/gemma4-12b/fp8-g6e.4xlarge-attn-triton-runbook.md) | `g6e.4xlarge` | FP8 | BF16 | `TRITON_ATTN` | 1x L40S | N/A | Deployment, Service | Upstream vLLM |
 
 ## Naming
 
