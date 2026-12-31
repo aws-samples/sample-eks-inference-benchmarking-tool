@@ -91,8 +91,6 @@ If you do not already have a cluster, choose one of the following options to cre
        --config attn-triton --quant fp8 \
        --model-id /models/quantized/gemma-4-E4B-it-fp8_pc_pt \
        --tokenizer google/gemma-4-E4B-it \
-       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
-           -l app=gemma4-e4b-vllm-g7-2xl-triton -o jsonpath='{.items[0].metadata.name}')" \
        --out-dir docs/results \
        --reps 1 \
        --dry-run
@@ -108,8 +106,6 @@ If you do not already have a cluster, choose one of the following options to cre
        --config attn-triton --quant fp8 \
        --model-id /models/quantized/gemma-4-E4B-it-fp8_pc_pt \
        --tokenizer google/gemma-4-E4B-it \
-       --pod "$(kubectl --context "$EKS_CLUSTER_NAME" -n "$NAMESPACE" get pods \
-           -l app=gemma4-e4b-vllm-g7-2xl-triton -o jsonpath='{.items[0].metadata.name}')" \
        --out-dir docs/results \
        --reps 1
    ```
