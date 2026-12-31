@@ -121,13 +121,13 @@ spec:
           emptyDir: {}
 EOF
 
-# Stream the build log, then fail the script if the Job did not complete. Unpacking a large base
-# takes roughly 10-20 minutes on a cold cache; a warm cache is much faster.
-echo "==> Waiting for the build to start, then streaming its log"
-kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" wait --for=condition=ready \
-  pod -l job-name="$JOB" --timeout=5m || true
-kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" logs -f job/"$JOB" || true
+# Wait for the build, then print its log. Unpacking a large base takes roughly 10-20 minutes
+# on a cold cache; a warm cache is much faster.
+echo "==> Waiting for the build to finish"
 kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" wait --for=condition=complete \
-  job/"$JOB" --timeout=30m
+  job/"$JOB" --timeout=30m \
+  || { kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" logs job/"$JOB" --tail=80 || true; exit 1; }
+echo "==> Build log"
+kubectl --context "$EKS_CLUSTER_NAME" --namespace "$NAMESPACE" logs job/"$JOB" --tail=40
 
 echo "==> Image pushed: $DEST"
