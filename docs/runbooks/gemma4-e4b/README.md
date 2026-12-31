@@ -4,6 +4,7 @@ The runbooks listed in this section are for the [google/gemma-4-E4B-it](https://
 Use any one of the following runbook recipes to get started. For additional flags and configurations, see [Which benchmark to run](../../guides/REFERENCE.md#which-benchmark-to-run).
 | Instance | Precision | Node | GPUs | TP | Runbook |
 | -------- | --------- | ---- | ---- | -- | ------- |
+| `g7.2xlarge` | FP8, BF16 KV cache, Triton attention | Single node inference | 1 | unset | [Runbook](./fp8-g7.2xlarge-attn-triton-runbook.md) |
 | `g7e.2xlarge` | FP8, FP8 KV cache, Triton attention | Single node inference | 1 | unset | [Runbook](./fp8-g7e.2xlarge-fp8kv-attn-triton-runbook.md) |
 | `p5.4xlarge` | FP8, FP8 KV cache, Triton attention | Single node inference | 1 | unset | [Runbook](./fp8-p5.4xlarge-fp8kv-attn-triton-runbook.md) |
 ## Results
